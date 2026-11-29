@@ -2692,6 +2692,7 @@ struct DownloadsView: View {
     @AppStorage(DownloaderRefreshDefaults.enabledKey) private var refreshEnabled = true
     @AppStorage(DownloaderRefreshDefaults.intervalKey) private var refreshInterval = DownloaderRefreshDefaults.interval
     @AppStorage(DownloaderRefreshDefaults.durationKey) private var refreshDuration = DownloaderRefreshDefaults.duration
+    @AppStorage(ManagementFeatureDefaults.rssKey) private var rssEnabled = false
     @State private var showAddTorrent = false
     @State private var addTorrentDownloaderID = 0
     @State private var showAddDownloader = false
@@ -2728,10 +2729,11 @@ struct DownloadsView: View {
                         }
                         .frame(minHeight: 260)
                     } else {
-                        LazyVStack(spacing: 6) {
+                        LazyVStack(spacing: 10) {
                             ForEach(model.downloaders) { downloader in
                                 DownloaderCard(
                                     item: downloader,
+                                    rssEnabled: rssEnabled,
                                     onOpenTorrents: { torrentListDestination = TorrentListDestination(downloader: downloader) },
                                     onAddTorrent: {
                                         addTorrentDownloaderID = downloader.id
@@ -2755,6 +2757,7 @@ struct DownloadsView: View {
                                     onRepeat: { repeatingDownloader = downloader },
                                     onDelete: { deletingDownloader = downloader }
                                 )
+                                .equatable()
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
@@ -2764,7 +2767,7 @@ struct DownloadsView: View {
             }
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .refreshable { await model.load(appState) }
+        .harvestRefreshable { await model.load(appState) }
         .navigationTitle("下载")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -3243,13 +3246,9 @@ struct DownloaderSelectionSheet: View {
         NavigationStack {
             Group {
                 if isLoading {
-                    VStack(spacing: 12) {
-                        ProgressView().controlSize(.large).tint(HarvestTheme.blue)
-                        Text("正在读取下载器")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    LoadingState()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .background(HarvestDesignSystem.Palette.groupedBackground)
                 } else if orderedDownloaders.isEmpty {
                     ContentUnavailableView {
                         Label("没有可用下载器", systemImage: "externaldrive.badge.xmark")
@@ -3315,9 +3314,9 @@ struct DownloaderSelectionSheet: View {
     }
 }
 
-struct DownloaderCard: View {
-    @AppStorage(ManagementFeatureDefaults.rssKey) private var rssEnabled = false
+struct DownloaderCard: View, Equatable {
     let item: DownloaderItem
+    var rssEnabled = false
     let onOpenTorrents: () -> Void
     let onAddTorrent: () -> Void
     let onEdit: () -> Void
@@ -3332,6 +3331,30 @@ struct DownloaderCard: View {
     let onRepeat: () -> Void
     let onDelete: () -> Void
 
+    static func == (lhs: DownloaderCard, rhs: DownloaderCard) -> Bool {
+        lhs.item.id == rhs.item.id
+            && lhs.item.name == rhs.item.name
+            && lhs.item.category == rhs.item.category
+            && lhs.item.version == rhs.item.version
+            && lhs.item.enabled == rhs.item.enabled
+            && lhs.item.brush == rhs.item.brush
+            && lhs.item.main == rhs.item.main
+            && lhs.item.hasLiveStatus == rhs.item.hasLiveStatus
+            && lhs.item.connectionStatus == rhs.item.connectionStatus
+            && lhs.item.downloadSpeed == rhs.item.downloadSpeed
+            && lhs.item.uploadSpeed == rhs.item.uploadSpeed
+            && lhs.item.downloadedSession == rhs.item.downloadedSession
+            && lhs.item.uploadedSession == rhs.item.uploadedSession
+            && lhs.item.activeTorrentCount == rhs.item.activeTorrentCount
+            && lhs.item.pausedTorrentCount == rhs.item.pausedTorrentCount
+            && lhs.item.totalTorrentCount == rhs.item.totalTorrentCount
+            && lhs.item.freeSpace == rhs.item.freeSpace
+            && lhs.item.downloadLimit == rhs.item.downloadLimit
+            && lhs.item.uploadLimit == rhs.item.uploadLimit
+            && lhs.item.alternativeSpeedEnabled == rhs.item.alternativeSpeedEnabled
+            && lhs.rssEnabled == rhs.rssEnabled
+    }
+
     private var isTransmission: Bool { downloaderIsTransmission(item.category) }
     private var accentColor: Color { isTransmission ? HarvestTheme.coral : HarvestTheme.blue }
     private var downloaderTypeName: String { isTransmission ? "Transmission" : "qBittorrent" }
@@ -3340,10 +3363,10 @@ struct DownloaderCard: View {
         return item.hasLiveStatus && !state.contains("disconnected") && !state.contains("offline")
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             downloaderHeader
 
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 speedPanel(
                     "下载",
                     speed: item.downloadSpeed,
@@ -3360,7 +3383,7 @@ struct DownloaderCard: View {
                 )
             }
 
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 compactMetric("活跃", value: "\(item.activeTorrentCount)", color: HarvestTheme.green)
                 compactMetric("暂停", value: "\(item.pausedTorrentCount)", color: HarvestTheme.amber)
                 compactMetric("总数", value: "\(item.totalTorrentCount)", color: accentColor)
@@ -3371,7 +3394,7 @@ struct DownloaderCard: View {
                 )
             }
 
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 quickAction("任务", icon: "list.bullet.rectangle", color: accentColor, action: onOpenTorrents)
                 quickAction("添加", icon: "plus", color: HarvestTheme.green, action: onAddTorrent)
                 quickAction("限速", icon: "gauge.with.dots.needle.67percent", color: HarvestTheme.amber, action: onSpeedSettings)
@@ -3383,12 +3406,10 @@ struct DownloaderCard: View {
                     Image(systemName: "gauge.with.dots.needle.33percent")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(HarvestTheme.amber)
-                        .frame(width: 20, height: 20)
-                        .background(HarvestTheme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     Text(item.alternativeSpeedEnabled ? "备用限速" : "速度限制")
                         .font(.caption.weight(.semibold))
                     Spacer(minLength: 6)
-                    HStack(spacing: 7) {
+                    HStack(spacing: 8) {
                         if item.downloadLimit > 0 {
                             limitValue("arrow.down", value: formatLimit(item.downloadLimit), color: HarvestTheme.blue)
                         }
@@ -3397,22 +3418,14 @@ struct DownloaderCard: View {
                         }
                     }
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(HarvestTheme.amber.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(HarvestTheme.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
             }
         }
-        .padding(6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(accentColor.opacity(connected ? 0.18 : 0.08), lineWidth: 0.8)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .harvestCard(connected ? .tinted(accentColor) : .compact)
+        .contentShape(RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.large, style: .continuous))
         .accessibilityAction(named: Text("打开种子列表")) { onOpenTorrents() }
     }
 
@@ -3589,6 +3602,7 @@ struct TorrentListView: View {
     @State private var showFilters = false
     @State private var showAddTorrent = false
     @State private var exportedTorrent: ExportedTorrentFile?
+    @State private var deletingTorrent: TorrentItem?
 
     init(initialDownloader: DownloaderItem) {
         self.initialDownloader = initialDownloader
@@ -3613,56 +3627,115 @@ struct TorrentListView: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 7) {
-                torrentSummary
-                torrentStatusStrip
-                if model.isLoading && model.filtered.isEmpty {
-                    LoadingState()
-                } else if model.filtered.isEmpty {
-                    EmptyState(
-                        icon: "tray",
-                        title: model.query.isEmpty && activeUserFilterCount == 0 ? "暂无种子" : "没有匹配的种子",
-                        detail: model.query.isEmpty && activeUserFilterCount == 0
-                            ? "当前下载器还没有种子任务"
-                            : "调整搜索、筛选或排序条件后再试",
-                        actionTitle: model.query.isEmpty && activeUserFilterCount == 0 ? "添加种子" : "清除筛选"
-                    ) {
-                        if model.query.isEmpty && activeUserFilterCount == 0 {
-                            showAddTorrent = true
-                        } else {
-                            model.query = ""
-                            model.resetFilters()
-                            model.downloaderFilter = initialDownloader.id
-                        }
-                    }
-                    .frame(minHeight: 280)
-                } else {
-                    ForEach(model.filtered) { torrent in
-                        TorrentRow(
-                            item: torrent,
-                            model: model,
-                            isSelecting: selectionMode,
-                            isSelected: selectedIDs.contains(torrent.id),
-                            onSelect: {
-                                if selectionMode { toggleSelection(torrent) }
-                                else { selectedTorrent = torrent }
-                            },
-                            onToggleSelection: { toggleSelection(torrent) },
-                            onAdvanced: { presentAdvancedActions([torrent]) },
-                            onExport: { Task { exportedTorrent = await model.exportTorrent(appState, torrent: torrent) } }
-                        )
+        List {
+            torrentSummary
+                .listRowInsets(EdgeInsets(top: 8, leading: HarvestDesignSystem.Layout.pageInset, bottom: 4, trailing: HarvestDesignSystem.Layout.pageInset))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+
+            torrentStatusStrip
+                .listRowInsets(EdgeInsets(top: 4, leading: HarvestDesignSystem.Layout.pageInset, bottom: 6, trailing: HarvestDesignSystem.Layout.pageInset))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+
+            if model.isLoading && model.filtered.isEmpty {
+                LoadingState(inset: false)
+                    .listRowInsets(EdgeInsets(top: 6, leading: HarvestDesignSystem.Layout.pageInset, bottom: 8, trailing: HarvestDesignSystem.Layout.pageInset))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            } else if model.filtered.isEmpty {
+                EmptyState(
+                    icon: "tray",
+                    title: model.query.isEmpty && activeUserFilterCount == 0 ? "暂无种子" : "没有匹配的种子",
+                    detail: model.query.isEmpty && activeUserFilterCount == 0
+                        ? "当前下载器还没有种子任务"
+                        : "调整搜索、筛选或排序条件后再试",
+                    actionTitle: model.query.isEmpty && activeUserFilterCount == 0 ? "添加种子" : "清除筛选"
+                ) {
+                    if model.query.isEmpty && activeUserFilterCount == 0 {
+                        showAddTorrent = true
+                    } else {
+                        model.query = ""
+                        model.resetFilters()
+                        model.downloaderFilter = initialDownloader.id
                     }
                 }
+                .frame(minHeight: 280)
+                .listRowInsets(EdgeInsets(top: 8, leading: HarvestDesignSystem.Layout.pageInset, bottom: 8, trailing: HarvestDesignSystem.Layout.pageInset))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            } else {
+                ForEach(model.filtered) { torrent in
+                    let isPaused = torrentStatusCode(torrent) == 0
+                    TorrentRow(
+                        item: torrent,
+                        siteLabel: model.siteLabel(for: torrent),
+                        isSelecting: selectionMode,
+                        isSelected: selectedIDs.contains(torrent.id),
+                        onSelect: {
+                            if selectionMode { toggleSelection(torrent) }
+                            else { selectedTorrent = torrent }
+                        },
+                        onToggleSelection: { toggleSelection(torrent) },
+                        onResume: {
+                            HarvestHaptics.impact(.light)
+                            Task { await model.control(appState, torrent: torrent, command: "resume") }
+                        },
+                        onPause: {
+                            HarvestHaptics.impact(.light)
+                            Task { await model.control(appState, torrent: torrent, command: "pause") }
+                        },
+                        onRecheck: {
+                            HarvestHaptics.impact(.light)
+                            Task { _ = await model.execute(appState, torrents: [torrent], qbCommand: "recheck", trCommand: "verify_torrent") }
+                        },
+                        onReannounce: {
+                            HarvestHaptics.impact(.light)
+                            Task { _ = await model.execute(appState, torrents: [torrent], qbCommand: "reannounce", trCommand: "reannounce_torrent") }
+                        },
+                        onAdvanced: { presentAdvancedActions([torrent]) },
+                        onExport: { Task { exportedTorrent = await model.exportTorrent(appState, torrent: torrent) } },
+                        onDelete: { deletingTorrent = torrent }
+                    )
+                    .equatable()
+                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                        Button {
+                            HarvestHaptics.impact(.light)
+                            Task { await model.control(appState, torrent: torrent, command: isPaused ? "resume" : "pause") }
+                        } label: {
+                            Label(isPaused ? "开始" : "暂停", systemImage: isPaused ? "play.fill" : "pause.fill")
+                        }
+                        .tint(isPaused ? HarvestTheme.green : HarvestTheme.amber)
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            deletingTorrent = torrent
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                        Button {
+                            HarvestHaptics.impact(.light)
+                            Task { _ = await model.execute(appState, torrents: [torrent], qbCommand: "recheck", trCommand: "verify_torrent") }
+                        } label: {
+                            Label("校验", systemImage: "checkmark.shield")
+                        }
+                        .tint(HarvestTheme.blue)
+                    }
+                    .listRowInsets(EdgeInsets(top: 4, leading: HarvestDesignSystem.Layout.pageInset, bottom: 4, trailing: HarvestDesignSystem.Layout.pageInset))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .listStyle(.plain)
+        .listRowSpacing(0)
+        .scrollDismissesKeyboard(.immediately)
+        .scrollContentBackground(.hidden)
+        .background(HarvestDesignSystem.Palette.groupedBackground)
         .navigationTitle(initialDownloader.name)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $model.query, prompt: "搜索种子")
-        .refreshable { await model.load(appState) }
+        .harvestRefreshable { await model.load(appState) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if selectionMode {
@@ -3777,6 +3850,25 @@ struct TorrentListView: View {
         .sheet(item: $exportedTorrent) { file in
             ActivityShareSheet(items: [file.url])
         }
+        .confirmationDialog(
+            "确定删除种子「\(deletingTorrent?.name ?? "")」？",
+            isPresented: Binding(get: { deletingTorrent != nil }, set: { if !$0 { deletingTorrent = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("仅删除种子", role: .destructive) {
+                guard let torrent = deletingTorrent else { return }
+                deletingTorrent = nil
+                Task { await model.control(appState, torrent: torrent, command: "delete") }
+            }
+            Button("删除种子及未被保留的文件", role: .destructive) {
+                guard let torrent = deletingTorrent else { return }
+                deletingTorrent = nil
+                Task { await model.control(appState, torrent: torrent, command: "delete", deleteFilesWhenUnpreserved: true) }
+            }
+            Button("取消", role: .cancel) { deletingTorrent = nil }
+        } message: {
+            Text("若相同内容路径仍有其他做种任务，数据文件会自动保留。")
+        }
     }
 
     @MainActor private func refreshTorrents() async {
@@ -3859,11 +3951,13 @@ struct TorrentListView: View {
     }
 
     private func toggleSelection(_ torrent: TorrentItem) {
+        HarvestHaptics.selection()
         if selectedIDs.contains(torrent.id) { selectedIDs.remove(torrent.id) }
         else { selectedIDs.insert(torrent.id) }
     }
 
     private func selectAllVisible() {
+        HarvestHaptics.selection()
         selectedIDs = Set(model.filtered.map(\.id))
     }
 
@@ -4116,49 +4210,54 @@ private struct DownloaderToolsSheet: View {
     }
 }
 
-struct TorrentRow: View {
-    @EnvironmentObject private var appState: AppState
+struct TorrentRow: View, Equatable {
     let item: TorrentItem
-    @ObservedObject var model: DownloadsViewModel
+    let siteLabel: String
     let isSelecting: Bool
     let isSelected: Bool
     let onSelect: () -> Void
     let onToggleSelection: () -> Void
+    let onResume: () -> Void
+    let onPause: () -> Void
+    let onRecheck: () -> Void
+    let onReannounce: () -> Void
     let onAdvanced: () -> Void
     let onExport: () -> Void
-    @State private var confirmDelete = false
+    let onDelete: () -> Void
+
+    static func == (lhs: TorrentRow, rhs: TorrentRow) -> Bool {
+        lhs.item.id == rhs.item.id
+            && lhs.item.name == rhs.item.name
+            && lhs.item.subtitle == rhs.item.subtitle
+            && lhs.item.status == rhs.item.status
+            && lhs.item.progress == rhs.item.progress
+            && lhs.item.size == rhs.item.size
+            && lhs.item.downloadSpeed == rhs.item.downloadSpeed
+            && lhs.item.uploadSpeed == rhs.item.uploadSpeed
+            && lhs.item.ratio == rhs.item.ratio
+            && lhs.item.remaining == rhs.item.remaining
+            && lhs.item.seedCount == rhs.item.seedCount
+            && lhs.item.peerCount == rhs.item.peerCount
+            && lhs.item.queuePosition == rhs.item.queuePosition
+            && lhs.item.category == rhs.item.category
+            && lhs.item.tags == rhs.item.tags
+            && lhs.item.hasError == rhs.item.hasError
+            && lhs.siteLabel == rhs.siteLabel
+            && lhs.isSelecting == rhs.isSelecting
+            && lhs.isSelected == rhs.isSelected
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             torrentHeader
             TorrentStateProgressBar(progress: safeProgress, colors: progressGradientColors, height: 5)
             transferSummary
             torrentFacts
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .stroke(isSelected ? HarvestTheme.green.opacity(0.42) : Color.primary.opacity(0.065), lineWidth: 0.75)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .harvestCard(isSelected ? .warning(HarvestTheme.green) : .compact)
+        .contentShape(RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.large, style: .continuous))
         .onTapGesture(perform: onSelect)
         .onLongPressGesture(perform: onToggleSelection)
-        .confirmationDialog("确定删除种子「\(item.name)」？", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("仅删除种子", role: .destructive) {
-                Task { await model.control(appState, torrent: item, command: "delete") }
-            }
-            Button("删除种子及未被保留的文件", role: .destructive) {
-                Task { await model.control(appState, torrent: item, command: "delete", deleteFilesWhenUnpreserved: true) }
-            }
-            Button("取消", role: .cancel) { }
-        } message: {
-            Text("若相同内容路径仍有其他做种任务，数据文件会自动保留。")
-        }
     }
 
     private var safeProgress: Double { normalizedProgress(item.progress) }
@@ -4168,12 +4267,18 @@ struct TorrentRow: View {
             if isSelecting {
                 Button(action: onToggleSelection) {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.body)
+                        .font(.title3)
                         .foregroundStyle(isSelected ? HarvestTheme.green : Color.secondary)
+                        .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
             } else {
-                SymbolBadge(icon: statusIcon, color: progressColor, size: 28)
+                Image(systemName: statusIcon)
+                    .font(.title3.weight(.semibold))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(progressColor)
+                    .frame(width: 26, height: 26)
+                    .accessibilityHidden(true)
             }
             torrentTitleBlock
             torrentActionsMenu
@@ -4202,20 +4307,16 @@ struct TorrentRow: View {
 
     private var torrentActionsMenu: some View {
         Menu {
-            Button { Task { await model.control(appState, torrent: item, command: "resume") } } label: {
+            Button(action: onResume) {
                 Label("开始", systemImage: "play")
             }
-            Button { Task { await model.control(appState, torrent: item, command: "pause") } } label: {
+            Button(action: onPause) {
                 Label("暂停", systemImage: "pause")
             }
-            Button {
-                Task { _ = await model.execute(appState, torrents: [item], qbCommand: "recheck", trCommand: "verify_torrent") }
-            } label: {
+            Button(action: onRecheck) {
                 Label("重新校验", systemImage: "checkmark.shield")
             }
-            Button {
-                Task { _ = await model.execute(appState, torrents: [item], qbCommand: "reannounce", trCommand: "reannounce_torrent") }
-            } label: {
+            Button(action: onReannounce) {
                 Label("重新汇报", systemImage: "megaphone")
             }
             Button(action: onAdvanced) { Label("高级操作", systemImage: "slider.horizontal.3") }
@@ -4231,7 +4332,7 @@ struct TorrentRow: View {
             if !item.downloaderCategory.lowercased().contains("tr") {
                 Button(action: onExport) { Label("导出 .torrent", systemImage: "square.and.arrow.up") }
             }
-            Button(role: .destructive) { confirmDelete = true } label: {
+            Button(role: .destructive, action: onDelete) {
                 Label("删除", systemImage: "trash")
             }
         } label: {
@@ -4290,10 +4391,9 @@ struct TorrentRow: View {
         HStack(spacing: 3) {
             Text(item.status)
                 .foregroundStyle(progressColor)
-            let site = model.siteLabel(for: item)
-            if !site.isEmpty {
+            if !siteLabel.isEmpty {
                 Text("·").foregroundStyle(.tertiary)
-                Text(site)
+                Text(siteLabel)
                     .layoutPriority(2)
             }
             if !item.category.isEmpty {
@@ -4653,7 +4753,7 @@ struct TorrentDetailSheet: View {
                 .padding(.vertical, 8)
 
                 detailContent
-                    .refreshable { await load() }
+                    .harvestRefreshable { await load() }
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("种子详情")

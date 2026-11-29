@@ -203,7 +203,7 @@ extension View {
     }
 
     /// Prevents early pull-to-refresh gesture release from cancelling in-flight refresh requests.
-    func harvestRefreshable(_ action: @escaping @MainActor () async -> Void) -> some View {
+    func harvestRefreshable(_ action: @escaping @MainActor @Sendable () async -> Void) -> some View {
         refreshable {
             await Task { @MainActor in
                 await action()

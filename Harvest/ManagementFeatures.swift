@@ -72,7 +72,7 @@ struct NoticeView: View {
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                     .background(Color(uiColor: .systemGroupedBackground))
-                    .refreshable { await load() }
+                    .harvestRefreshable { await load() }
                 }
             }
             .navigationTitle("消息")
@@ -3401,7 +3401,7 @@ struct UpdateMaintenanceView: View {
         }
         .navigationTitle("更新与网络")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await load() }
+        .harvestRefreshable { await load() }
         .task { await load() }
         .onDisappear { appUpdater.cancelDownload() }
         .sheet(item: $appUpdater.completedPackage) { package in ActivityShareSheet(items: [package.url]) }
@@ -3919,7 +3919,7 @@ struct BackendOptionsView: View {
                             .tint(HarvestTheme.amber)
                         }
                     }
-                }.listStyle(.plain).refreshable { await model.load(appState) }
+                }.listStyle(.plain).harvestRefreshable { await model.load(appState) }
             }
         }
         .navigationTitle("后端配置").navigationBarTitleDisplayMode(.inline)
@@ -4068,9 +4068,43 @@ private struct BackendOptionValueField: View {
         case .text:
             textField(multiline: false)
         case nil:
-            VStack(alignment: .leading, spacing: 4) {
-                Text(label).font(.caption).foregroundStyle(.secondary)
-                Text(prettyJSON(value)).font(.caption.monospaced()).lineLimit(4).textSelection(.enabled)
+            let document = ManagementResultDocument(value)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                if document.sections.isEmpty {
+                    Text(document.isEmptyCollection ? "空列表" : "无数据")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                } else {
+                    ForEach(document.sections) { section in
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !section.titleKeys.isEmpty {
+                                Text(section.titleKeys.map(managementFieldLabel).joined(separator: " · "))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            ForEach(section.fields) { field in
+                                let display = ManagementResultLocalization.displayValue(field.value, for: field.key)
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(managementFieldLabel(field.key))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 8)
+                                    Text(display)
+                                        .font(.caption.weight(.medium))
+                                        .multilineTextAlignment(.trailing)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            HarvestDesignSystem.Palette.subtleFill,
+                            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+                        )
+                    }
+                }
             }
         }
     }
@@ -4451,7 +4485,7 @@ struct UserManagementView: View {
                     }
                 }
                 .listStyle(.plain)
-                .refreshable { await model.load(appState) }
+                .harvestRefreshable { await model.load(appState) }
             }
         }
         .navigationTitle("用户中心").navigationBarTitleDisplayMode(.inline)
@@ -4696,7 +4730,7 @@ struct AdminView: View {
                         Button { Task { _ = await appState.perform(APIPath.adminCacheClear, method: .get) } } label: { Label("清理版本缓存", systemImage: "shippingbox.and.arrow.backward") }
                     }
                 }
-                .refreshable { await model.load(appState) }
+                .harvestRefreshable { await model.load(appState) }
             }
         }
         .navigationTitle("授权管理").navigationBarTitleDisplayMode(.inline)
@@ -5228,7 +5262,7 @@ struct LogView: View {
                         }
                     }
                     .listStyle(.plain)
-                    .refreshable { await reload() }
+                    .harvestRefreshable { await reload() }
                 }
             }
             .onChange(of: entries.count) { _, _ in

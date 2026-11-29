@@ -419,7 +419,7 @@ private enum SiteFilterStorageKey {
     static let ascending = "site.filter.ascending"
 }
 
-enum SiteLevelMilestone {
+enum SiteLevelMilestone: Equatable {
     case keepAccount
     case graduation
 }
@@ -1815,6 +1815,7 @@ struct SitesView: View {
     @State private var isRunningGlobalAction = false
     @State private var isVisible = false
     @State private var visibleSiteLimit = 12
+    @State private var referenceDate = Date()
 
     private var visibleSites: [SiteItem] {
         Array(model.filtered.prefix(visibleSiteLimit))
@@ -1874,6 +1875,7 @@ struct SitesView: View {
                                     milestone: model.milestone(for: site),
                                     levelColor: model.levelColor(for: site),
                                     isRefreshing: model.isRefreshing(site),
+                                    referenceDate: referenceDate,
                                     onOpenDetails: { selectedSite = site },
                                     onOpenBrowser: { openBrowser(for: site) },
                                     onOpenExternalBrowser: { openExternalBrowser(for: site) },
@@ -1884,13 +1886,20 @@ struct SitesView: View {
                                         Task { await model.operate(appState, site: site, path: APIPath.siteStatus) }
                                     }
                                 )
+                                .equatable()
                                 .contextMenu { SiteActions(site: site, model: model) }
                                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                    Button { Task { await model.operate(appState, site: site, path: APIPath.siteSign) } } label: { Label("签到", systemImage: "checkmark.seal") }.tint(HarvestTheme.green)
+                                    Button {
+                                        HarvestHaptics.impact(.light)
+                                        Task { await model.operate(appState, site: site, path: APIPath.siteSign) }
+                                    } label: { Label("签到", systemImage: "checkmark.seal") }.tint(HarvestTheme.green)
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button { editingSite = site } label: { Label("编辑", systemImage: "pencil") }.tint(HarvestTheme.amber)
-                                    Button { Task { await model.operate(appState, site: site, path: APIPath.siteStatus) } } label: { Label("刷新", systemImage: "arrow.clockwise") }.tint(HarvestTheme.blue)
+                                    Button {
+                                        HarvestHaptics.impact(.light)
+                                        Task { await model.operate(appState, site: site, path: APIPath.siteStatus) }
+                                    } label: { Label("刷新", systemImage: "arrow.clockwise") }.tint(HarvestTheme.blue)
                                     Button(role: .destructive) { deletingSite = site } label: { Label("删除", systemImage: "trash") }
                                 }
                                 .onAppear {
@@ -1920,7 +1929,7 @@ struct SitesView: View {
                             \.harvestFlowEffectsPaused,
                             parentFlowEffectsPaused || model.isPullRefreshSettling
                         )
-                        .refreshable { await model.pullToRefresh(appState) }
+                        .harvestRefreshable { await model.pullToRefresh(appState) }
                     }
                 }
             } else {
@@ -1948,8 +1957,17 @@ struct SitesView: View {
         // callback cannot leave the page stuck on the initial synchronizing view.
         .onAppear {
             isVisible = true
+            referenceDate = Date()
         }
         .onDisappear { isVisible = false }
+        .task(id: isVisible) {
+            guard isVisible else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(60)) }
+                catch { return }
+                referenceDate = Date()
+            }
+        }
         .recoverDataAfterBackground(onSuspend: {}) { duration in
             guard duration >= 30 else { return }
             await model.load(appState, background: true)
@@ -3755,7 +3773,7 @@ private func siteReportedLevelID(_ site: SiteItem) -> Int? {
     return nil
 }
 
-struct SiteRow: View {
+struct SiteRow: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isVisible = false
     let site: SiteItem
@@ -3764,6 +3782,7 @@ struct SiteRow: View {
     let milestone: SiteLevelMilestone?
     let levelColor: Color
     let isRefreshing: Bool
+    let referenceDate: Date
     let onOpenDetails: () -> Void
     let onOpenBrowser: () -> Void
     let onOpenExternalBrowser: () -> Void
@@ -3772,6 +3791,41 @@ struct SiteRow: View {
     let onEditCredentials: () -> Void
     let onRetry: () -> Void
 
+    static func == (lhs: SiteRow, rhs: SiteRow) -> Bool {
+        lhs.site.id == rhs.site.id
+            && lhs.site.name == rhs.site.name
+            && lhs.site.enabled == rhs.site.enabled
+            && lhs.site.signed == rhs.site.signed
+            && lhs.site.signIn == rhs.site.signIn
+            && lhs.site.level == rhs.site.level
+            && lhs.site.uploaded == rhs.site.uploaded
+            && lhs.site.downloaded == rhs.site.downloaded
+            && lhs.site.uploadDelta == rhs.site.uploadDelta
+            && lhs.site.downloadDelta == rhs.site.downloadDelta
+            && lhs.site.hasTodayData == rhs.site.hasTodayData
+            && lhs.site.seeding == rhs.site.seeding
+            && lhs.site.leeching == rhs.site.leeching
+            && lhs.site.magic == rhs.site.magic
+            && lhs.site.score == rhs.site.score
+            && lhs.site.ratio == rhs.site.ratio
+            && lhs.site.bonusHour == rhs.site.bonusHour
+            && lhs.site.published == rhs.site.published
+            && lhs.site.seedVolume == rhs.site.seedVolume
+            && lhs.site.unread == rhs.site.unread
+            && lhs.site.mail == rhs.site.mail
+            && lhs.site.invitations == rhs.site.invitations
+            && lhs.site.hr == rhs.site.hr
+            && lhs.site.joinedAt == rhs.site.joinedAt
+            && lhs.site.latestActive == rhs.site.latestActive
+            && lhs.site.updatedAt == rhs.site.updatedAt
+            && lhs.privacy == rhs.privacy
+            && lhs.milestone == rhs.milestone
+            && lhs.levelColor == rhs.levelColor
+            && lhs.isRefreshing == rhs.isRefreshing
+            && Int(lhs.referenceDate.timeIntervalSince1970 / 60) == Int(rhs.referenceDate.timeIntervalSince1970 / 60)
+            && lhs.iconCandidates.map(\.id) == rhs.iconCandidates.map(\.id)
+    }
+
     init(
         site: SiteItem,
         privacy: Bool,
@@ -3779,6 +3833,7 @@ struct SiteRow: View {
         milestone: SiteLevelMilestone? = nil,
         levelColor: Color = .gray,
         isRefreshing: Bool = false,
+        referenceDate: Date = Date(),
         onOpenDetails: @escaping () -> Void = {},
         onOpenBrowser: @escaping () -> Void = {},
         onOpenExternalBrowser: @escaping () -> Void = {},
@@ -3793,6 +3848,7 @@ struct SiteRow: View {
         self.milestone = milestone
         self.levelColor = levelColor
         self.isRefreshing = isRefreshing
+        self.referenceDate = referenceDate
         self.onOpenDetails = onOpenDetails
         self.onOpenBrowser = onOpenBrowser
         self.onOpenExternalBrowser = onOpenExternalBrowser
@@ -3803,27 +3859,27 @@ struct SiteRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             header
             if !site.enabled {
                 warningStrip
             }
             Button(action: onOpenDetails) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     trafficSection
                     coreMetrics
-                    activitySection
+                    Divider().opacity(0.55)
+                    activityContent(relativeTo: referenceDate)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("查看\(privacyMaskedText(site.name, enabled: privacy))详情")
         }
-        .padding(11)
-        .harvestGlassSurface(cornerRadius: HarvestTheme.cardCornerRadius)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 1)
-        .contentShape(RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous))
+        .harvestCard(.compact)
+        .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
+        .padding(.vertical, 4)
+        .contentShape(RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.large, style: .continuous))
         .allowsHitTesting(!isRefreshing)
         .accessibilityElement(children: .contain)
         .onAppear { isVisible = true }
@@ -4003,11 +4059,7 @@ struct SiteRow: View {
                 }
             }
         }
-        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.primary.opacity(0.055), lineWidth: 0.75)
-        }
+        .background(HarvestDesignSystem.Palette.subtleFill, in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous))
     }
 
     private var uploadMetric: some View {
@@ -4015,7 +4067,7 @@ struct SiteRow: View {
             label: "上传",
             value: formatBytes(site.uploaded),
             delta: dailyDeltaText(site.uploadDelta),
-            icon: "arrow.up",
+            icon: "arrow.up.circle.fill",
             color: HarvestTheme.green
         )
     }
@@ -4025,13 +4077,13 @@ struct SiteRow: View {
             label: "下载",
             value: formatBytes(site.downloaded),
             delta: dailyDeltaText(site.downloadDelta),
-            icon: "arrow.down",
+            icon: "arrow.down.circle.fill",
             color: HarvestTheme.blue
         )
     }
 
     private var coreMetrics: some View {
-        LazyVGrid(columns: metricColumns, spacing: 5) {
+        LazyVGrid(columns: metricColumns, spacing: 8) {
             SiteCardMetric(icon: "leaf.fill", label: "做种", value: "\(site.seeding)", color: HarvestDesignSystem.Palette.siteActivity)
             SiteCardMetric(icon: "arrow.down.circle.fill", label: "下载中", value: "\(site.leeching)", color: HarvestDesignSystem.Palette.siteTransfer)
             SiteCardMetric(icon: "bolt.fill", label: "魔力", value: wanMetricText(site.magic), color: HarvestDesignSystem.Palette.siteValue)
@@ -4041,32 +4093,7 @@ struct SiteRow: View {
             SiteCardMetric(icon: "paperplane.fill", label: "发种", value: "\(site.published)", color: HarvestDesignSystem.Palette.siteActivity)
             SiteCardMetric(icon: "externaldrive.fill", label: "做种量", value: formatBytes(site.seedVolume), color: HarvestDesignSystem.Palette.siteTransfer)
         }
-        .padding(.horizontal, 5)
-        .padding(.vertical, 7)
-        .background(Color.primary.opacity(0.022), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.primary.opacity(0.065), lineWidth: 0.75)
-        }
-    }
-
-    private var activitySection: some View {
-        Group {
-            if isVisible {
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    activityContent(relativeTo: context.date)
-                }
-            } else {
-                activityContent(relativeTo: Date())
-            }
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 7)
-        .background(Color.primary.opacity(0.022), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.primary.opacity(0.065), lineWidth: 0.75)
-        }
+        .padding(.horizontal, 2)
     }
 
     @ViewBuilder
@@ -4295,13 +4322,12 @@ private struct SiteMetricIcon: View {
     var prominent = false
 
     var body: some View {
-        FlowingSymbolBadge(
-            icon: icon,
-            color: color,
-            size: size,
-            usesSolidFill: prominent,
-            showsFlowEffect: false
-        )
+        Image(systemName: icon)
+            .font(.system(size: max(12, size * (prominent ? 0.78 : 0.62)), weight: .semibold))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(color)
+            .frame(width: prominent ? size : max(16, size * 0.78), height: prominent ? size : max(16, size * 0.78), alignment: .center)
+            .accessibilityHidden(true)
     }
 }
 
@@ -5566,7 +5592,7 @@ private struct SiteSignInDetailView: View {
                 .padding(.vertical, 14)
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .refreshable { await loadDetail() }
+            .harvestRefreshable { await loadDetail() }
             .overlay {
                 if isLoading, latestSite == nil {
                     ProgressView()

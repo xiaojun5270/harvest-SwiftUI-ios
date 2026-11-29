@@ -2465,9 +2465,6 @@ extension EnvironmentValues {
 }
 
 struct FlowingSymbolBadge: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.harvestFlowEffectsPaused) private var flowEffectsPaused
-
     let icon: String
     let color: Color
     var size: CGFloat = 38
@@ -2475,23 +2472,12 @@ struct FlowingSymbolBadge: View {
     var usesSolidFill = true
     var showsFlowEffect = false
 
-    private var cornerRadius: CGFloat { max(5, size * 0.2) }
-    private var glowLineWidth: CGFloat { max(1.15, size * 0.05) }
-    private var phaseOffset: Double {
-        Double(icon.unicodeScalars.reduce(0) { ($0 + Int($1.value)) % 360 })
-    }
+    private var cornerRadius: CGFloat { max(6, size * 0.24) }
 
     var body: some View {
-        badge
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-
-    private var badge: some View {
         ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(usesSolidFill ? color : color.opacity(0.11))
-                .padding(1.1)
+                .fill(usesSolidFill ? color : color.opacity(0.12))
 
             if showsProgress {
                 ProgressView()
@@ -2499,356 +2485,24 @@ struct FlowingSymbolBadge: View {
                     .controlSize(size >= 40 ? .regular : .small)
             } else {
                 Image(systemName: icon)
-                    .font(.system(size: size * 0.4, weight: .semibold))
+                    .font(.system(size: size * 0.44, weight: .semibold))
                     .symbolRenderingMode(.monochrome)
                     .foregroundStyle(usesSolidFill ? Color.white : color)
             }
-
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(color.opacity(usesSolidFill ? 0.24 : 0.18), lineWidth: 0.7)
-
-            if showsFlowEffect {
-                HardwareFlowingBorder(
-                    color: usesSolidFill ? color : color.opacity(0.58),
-                    lineWidth: glowLineWidth,
-                    cornerRadius: cornerRadius,
-                    circular: false,
-                    phaseOffset: phaseOffset,
-                    paused: reduceMotion || flowEffectsPaused
-                )
-            }
         }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 
 struct FlowingCircleBorder: View {
     let color: Color
-    var lineWidth: CGFloat = 1.8
+    var lineWidth: CGFloat = 1.5
 
     var body: some View {
         Circle()
-            .stroke(color.opacity(0.28), lineWidth: lineWidth)
-        .allowsHitTesting(false)
-    }
-}
-
-private struct HardwareFlowingBorder: UIViewRepresentable {
-    let color: Color
-    let lineWidth: CGFloat
-    let cornerRadius: CGFloat
-    let circular: Bool
-    let phaseOffset: Double
-    let paused: Bool
-
-    func makeUIView(context: Context) -> HardwareFlowingBorderView {
-        let view = HardwareFlowingBorderView()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: HardwareFlowingBorderView, context: Context) {
-        view.configure(
-            color: UIColor(color),
-            lineWidth: lineWidth,
-            cornerRadius: cornerRadius,
-            circular: circular,
-            phaseOffset: phaseOffset,
-            paused: paused
-        )
-    }
-
-    static func dismantleUIView(_ view: HardwareFlowingBorderView, coordinator: Void) {
-        view.stopAnimating()
-    }
-}
-
-private final class HardwareFlowingBorderView: UIView {
-    private let clippedEffectLayer = CALayer()
-    private let gradientLayer = CAGradientLayer()
-    private let borderMaskLayer = CAShapeLayer()
-    private var glowColor = UIColor.systemBlue
-    private var borderLineWidth: CGFloat = 1.8
-    private var borderCornerRadius: CGFloat = 0
-    private var isCircular = false
-    private var phaseOffset = 0.0
-    private var animationPaused = true
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        isOpaque = false
-        clipsToBounds = false
-
-        clippedEffectLayer.mask = borderMaskLayer
-        clippedEffectLayer.masksToBounds = false
-        clippedEffectLayer.shadowOffset = .zero
-        layer.addSublayer(clippedEffectLayer)
-
-        gradientLayer.type = .conic
-        gradientLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
-        // SwiftUI AngularGradient starts at the trailing edge. Matching that
-        // origin keeps the hardware-rendered highlight in its original position.
-        gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
-        gradientLayer.masksToBounds = false
-        gradientLayer.shouldRasterize = true
-        gradientLayer.rasterizationScale = UIScreen.main.scale
-        clippedEffectLayer.addSublayer(gradientLayer)
-
-        borderMaskLayer.fillColor = UIColor.clear.cgColor
-        borderMaskLayer.strokeColor = UIColor.white.cgColor
-        borderMaskLayer.lineCap = .round
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        clippedEffectLayer.frame = bounds
-        let gradientSide = hypot(bounds.width, bounds.height)
-        gradientLayer.frame = CGRect(
-            x: (bounds.width - gradientSide) / 2,
-            y: (bounds.height - gradientSide) / 2,
-            width: gradientSide,
-            height: gradientSide
-        )
-        borderMaskLayer.frame = clippedEffectLayer.bounds
-        let inset = borderLineWidth / 2
-        let pathRect = bounds.insetBy(dx: inset, dy: inset)
-        borderMaskLayer.path = isCircular
-            ? UIBezierPath(ovalIn: pathRect).cgPath
-            : UIBezierPath(
-                roundedRect: pathRect,
-                cornerRadius: max(0, borderCornerRadius - inset)
-            ).cgPath
-        borderMaskLayer.lineWidth = borderLineWidth
-        clippedEffectLayer.shadowColor = glowColor.cgColor
-        clippedEffectLayer.shadowOpacity = isCircular ? 0.28 : 0.30
-        clippedEffectLayer.shadowRadius = isCircular
-            ? 2
-            : max(1.2, min(bounds.width, bounds.height) * 0.055)
-        restartAnimationIfNeeded()
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window == nil {
-            stopAnimating()
-        } else {
-            restartAnimationIfNeeded()
-        }
-    }
-
-    func configure(
-        color: UIColor,
-        lineWidth: CGFloat,
-        cornerRadius: CGFloat,
-        circular: Bool,
-        phaseOffset: Double,
-        paused: Bool
-    ) {
-        let needsAnimationRestart = self.phaseOffset != phaseOffset || animationPaused != paused
-        glowColor = color
-        borderLineWidth = max(0.75, lineWidth)
-        borderCornerRadius = cornerRadius
-        isCircular = circular
-        self.phaseOffset = phaseOffset
-        animationPaused = true
-        gradientLayer.colors = isCircular
-            ? [
-                color.withAlphaComponent(0).cgColor,
-                color.withAlphaComponent(0).cgColor,
-                color.withAlphaComponent(0.08).cgColor,
-                color.withAlphaComponent(0.28).cgColor,
-                color.withAlphaComponent(0.62).cgColor,
-                UIColor.white.withAlphaComponent(0.92).cgColor,
-                color.withAlphaComponent(0.24).cgColor,
-                color.withAlphaComponent(0).cgColor
-            ]
-            : [
-                color.withAlphaComponent(0).cgColor,
-                color.withAlphaComponent(0).cgColor,
-                color.withAlphaComponent(0.06).cgColor,
-                color.withAlphaComponent(0.24).cgColor,
-                color.withAlphaComponent(0.56).cgColor,
-                UIColor.white.withAlphaComponent(0.90).cgColor,
-                color.withAlphaComponent(0.22).cgColor,
-                color.withAlphaComponent(0).cgColor
-            ]
-        gradientLayer.locations = [0, 0.54, 0.62, 0.74, 0.86, 0.93, 0.975, 1]
-        setNeedsLayout()
-        if needsAnimationRestart { restartAnimationIfNeeded(force: true) }
-    }
-
-    func stopAnimating() {
-        gradientLayer.removeAnimation(forKey: "harvest.flowing-border")
-    }
-
-    private func restartAnimationIfNeeded(force: Bool = false) {
-        guard window != nil, !bounds.isEmpty else { return }
-        stopAnimating()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradientLayer.setAffineTransform(CGAffineTransform(rotationAngle: (42 + phaseOffset) * .pi / 180))
-        CATransaction.commit()
-    }
-}
-
-struct HardwareProgressShimmer: UIViewRepresentable {
-    let color: Color
-    var paused = false
-
-    func makeUIView(context: Context) -> HardwareProgressShimmerView {
-        let view = HardwareProgressShimmerView()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: HardwareProgressShimmerView, context: Context) {
-        view.configure(color: UIColor(color), paused: paused)
-    }
-
-    static func dismantleUIView(_ view: HardwareProgressShimmerView, coordinator: Void) {
-        view.stopAnimating()
-    }
-}
-
-struct HardwareBreathingSymbolBadge: UIViewRepresentable {
-    let icon: String
-    let color: Color
-    var paused = false
-
-    func makeUIView(context: Context) -> HardwareBreathingSymbolBadgeView {
-        let view = HardwareBreathingSymbolBadgeView()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: HardwareBreathingSymbolBadgeView, context: Context) {
-        view.configure(icon: icon, color: UIColor(color), paused: paused)
-    }
-
-    static func dismantleUIView(_ view: HardwareBreathingSymbolBadgeView, coordinator: Void) {
-        view.stopAnimating()
-    }
-}
-
-final class HardwareBreathingSymbolBadgeView: UIView {
-    private let imageView = UIImageView()
-    private var animationPaused = true
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isOpaque = false
-        imageView.contentMode = .center
-        imageView.tintColor = .white
-        addSubview(imageView)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        imageView.frame = bounds
-        layer.cornerRadius = min(3.5, min(bounds.width, bounds.height) * 0.25)
-        restartAnimationIfNeeded()
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window == nil {
-            stopAnimating()
-        } else {
-            restartAnimationIfNeeded()
-        }
-    }
-
-    func configure(icon: String, color: UIColor, paused: Bool) {
-        animationPaused = true
-        backgroundColor = color
-        let configuration = UIImage.SymbolConfiguration(pointSize: 6.5, weight: .bold)
-        imageView.image = UIImage(systemName: icon, withConfiguration: configuration)
-        stopAnimating()
-        layer.opacity = 1
-    }
-
-    func stopAnimating() {
-        layer.removeAnimation(forKey: "harvest.breathing-symbol")
-    }
-
-    private func restartAnimationIfNeeded(force: Bool = false) {
-        guard window != nil, !bounds.isEmpty else { return }
-        stopAnimating()
-        layer.opacity = 1
-    }
-}
-
-final class HardwareProgressShimmerView: UIView {
-    private let shimmerLayer = CAGradientLayer()
-    private var animationPaused = true
-    private var previousSize = CGSize.zero
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        isOpaque = false
-        clipsToBounds = true
-        shimmerLayer.startPoint = CGPoint(x: 0, y: 0.5)
-        shimmerLayer.endPoint = CGPoint(x: 1, y: 0.5)
-        shimmerLayer.shouldRasterize = true
-        shimmerLayer.rasterizationScale = UIScreen.main.scale
-        layer.addSublayer(shimmerLayer)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width = min(max(bounds.width * 0.24, 10), 30)
-        shimmerLayer.frame = CGRect(x: -width, y: -2, width: width, height: bounds.height + 4)
-        let sizeChanged = abs(previousSize.width - bounds.width) > 0.5
-            || abs(previousSize.height - bounds.height) > 0.5
-        previousSize = bounds.size
-        restartAnimationIfNeeded(force: sizeChanged)
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window == nil {
-            stopAnimating()
-        } else {
-            restartAnimationIfNeeded()
-        }
-    }
-
-    func configure(color: UIColor, paused: Bool) {
-        animationPaused = true
-        shimmerLayer.colors = [
-            color.withAlphaComponent(0).cgColor,
-            UIColor.white.withAlphaComponent(0.18).cgColor,
-            UIColor.white.withAlphaComponent(0.92).cgColor,
-            color.withAlphaComponent(0.30).cgColor,
-            color.withAlphaComponent(0).cgColor
-        ]
-        shimmerLayer.locations = [0, 0.24, 0.5, 0.74, 1]
-        stopAnimating()
-    }
-
-    func stopAnimating() {
-        shimmerLayer.removeAnimation(forKey: "harvest.progress-shimmer")
-    }
-
-    private func restartAnimationIfNeeded(force: Bool = false) {
-        guard window != nil, bounds.width > 2, bounds.height > 0 else { return }
-        stopAnimating()
+            .stroke(color.opacity(0.26), lineWidth: lineWidth)
+            .allowsHitTesting(false)
     }
 }
 
@@ -2873,11 +2527,15 @@ struct EmptyState: View {
 }
 
 struct LoadingState: View {
+    var inset: Bool = true
+
     var body: some View {
         VStack(spacing: HarvestDesignSystem.Spacing.sm) {
             HarvestSkeletonCard(rows: 2)
             HarvestSkeletonCard(rows: 3)
         }
+        .padding(.horizontal, inset ? HarvestDesignSystem.Layout.pageInset : 0)
+        .padding(.vertical, inset ? HarvestDesignSystem.Spacing.sm : 0)
         .frame(maxWidth: .infinity, minHeight: 180, alignment: .top)
     }
 }

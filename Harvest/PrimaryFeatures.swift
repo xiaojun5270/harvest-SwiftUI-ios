@@ -1646,7 +1646,7 @@ struct DashboardView: View {
         ScrollView {
             LazyVStack(spacing: HarvestDesignSystem.Spacing.sm) {
                 if model.isLoading && !model.usingCachedData && !model.hasDisplayableData {
-                    LoadingState()
+                    LoadingState(inset: false)
                 } else {
                     ForEach(moduleOrder) { module in
                         dashboardModule(module)
@@ -1667,7 +1667,7 @@ struct DashboardView: View {
             .padding(.vertical, HarvestDesignSystem.Spacing.sm)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .refreshable { await model.load(appState, days: trendDays) }
+        .harvestRefreshable { await model.load(appState, days: trendDays) }
         .onAppear { migrateDesignationOrderIfNeeded() }
         .task(id: "\(trendDays)-\(autoRefresh)-\(refreshInterval)") {
             await model.loadOnAppear(appState, days: trendDays)
@@ -1795,7 +1795,10 @@ struct DashboardView: View {
                     privacy: appState.privacyMode,
                     accountAgeText: accountAgeText,
                     accountAgeDetail: accountAgeDetail,
-                    onToggleAccountAge: { showAccountAgeWeeks.toggle() }
+                    onToggleAccountAge: {
+                        HarvestHaptics.selection()
+                        showAccountAgeWeeks.toggle()
+                    }
                 )
             }
         case .quickActions:
@@ -2188,11 +2191,9 @@ private struct DashboardServerResourcesView: View {
     private var hostSummary: some View {
         HStack(spacing: 8) {
             HStack(spacing: 5) {
-                FlowingSymbolBadge(
-                    icon: model.latestServerPoint?.isDocker == true ? "shippingbox" : "server.rack",
-                    color: HarvestTheme.blue,
-                    size: 20
-                )
+                Image(systemName: model.latestServerPoint?.isDocker == true ? "shippingbox.fill" : "server.rack")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(HarvestTheme.blue)
                 Text(hostLabel)
             }
             .lineLimit(1)
@@ -2233,16 +2234,18 @@ private struct DashboardServerResourcesView: View {
     private var transferSummary: some View {
         HStack {
             HStack(spacing: 4) {
-                FlowingSymbolBadge(icon: "arrow.down", color: HarvestTheme.blue, size: 18)
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.caption.weight(.semibold))
                 Text(formatSpeed(model.latestServerPoint?.downloadSpeed ?? 0))
             }
-                .foregroundStyle(HarvestTheme.blue)
+            .foregroundStyle(HarvestTheme.blue)
             Spacer()
             HStack(spacing: 4) {
-                FlowingSymbolBadge(icon: "arrow.up", color: HarvestTheme.green, size: 18)
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.caption.weight(.semibold))
                 Text(formatSpeed(model.latestServerPoint?.uploadSpeed ?? 0))
             }
-                .foregroundStyle(HarvestTheme.green)
+            .foregroundStyle(HarvestTheme.green)
         }
         .font(.caption.monospacedDigit())
     }
@@ -2571,11 +2574,12 @@ private struct DashboardOverviewView: View {
     private func overviewPrimaryMetric(label: String, value: String, detail: String? = nil, icon: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
-                FlowingSymbolBadge(icon: icon, color: color, size: 20)
+                Image(systemName: icon == "arrow.up" ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                    .font(.caption.weight(.semibold))
                 Text(label)
             }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(color)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(color)
             Text(value)
                 .font(.title3.weight(.bold).monospacedDigit())
                 .lineLimit(1)
@@ -2600,8 +2604,12 @@ private struct DashboardStatLine: View {
     let color: Color
 
     var body: some View {
-        HStack(spacing: 7) {
-            FlowingSymbolBadge(icon: icon, color: color, size: 28)
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(color)
+                .frame(width: 24, height: 24)
             VStack(alignment: .leading, spacing: 1) {
                 Text(label)
                     .font(.caption.weight(.semibold))
@@ -2614,7 +2622,7 @@ private struct DashboardStatLine: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: 30)
+        .frame(minHeight: 34)
         .accessibilityElement(children: .combine)
     }
 }
@@ -2727,12 +2735,13 @@ private struct DashboardUserMetricView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
-                FlowingSymbolBadge(icon: icon, color: color, size: 22)
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
                 Text(label)
             }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(color)
-                .lineLimit(1)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(color)
+            .lineLimit(1)
             Text(title)
                 .font(.subheadline.weight(.bold))
                 .lineLimit(1)
@@ -2823,7 +2832,10 @@ private struct DashboardQuickActionsView: View {
             DashboardSectionHeader(title: "快捷操作")
             HStack(alignment: .top, spacing: 8) {
                 ForEach(actions) { action in
-                    Button { onAction(action) } label: {
+                    Button {
+                        HarvestHaptics.impact(.light)
+                        onAction(action)
+                    } label: {
                         VStack(spacing: 5) {
                             FlowingSymbolBadge(
                                 icon: action.icon,
@@ -3452,14 +3464,13 @@ private struct DashboardScrollableModule<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 7) {
-                FlowingSymbolBadge(
-                    icon: icon,
-                    color: color,
-                    size: 24,
-                    showsFlowEffect: showsFlowEffect
-                )
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(color)
+                    .frame(width: 22, height: 22)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.subheadline.weight(.bold))
                     Text(subtitle)

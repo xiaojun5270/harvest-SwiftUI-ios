@@ -380,7 +380,7 @@ struct AIManagementView: View {
                 else if limit > 0, Double(model.totalTokens) / limit >= 0.8 { Text("已使用超过 80% 额度").foregroundStyle(HarvestTheme.amber) }
             }
         }
-        .refreshable { await model.loadUsage(app) }
+        .harvestRefreshable { await model.loadUsage(app) }
         .task { await model.loadUsage(app) }
     }
 }

@@ -388,7 +388,7 @@ struct TasksView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .refreshable { await model.load(appState) }
+                .harvestRefreshable { await model.load(appState) }
             }
         }
         .navigationTitle("任务中心").navigationBarTitleDisplayMode(.inline)
@@ -3676,13 +3676,23 @@ struct SearchView: View {
             }
 
             if model.isLoading && currentResultsAreEmpty {
-                VStack(spacing: 12) {
-                    ProgressView().controlSize(.large).tint(HarvestTheme.blue)
-                    Text(model.statusMessage.isEmpty ? "正在搜索" : model.statusMessage)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(spacing: HarvestDesignSystem.Spacing.sm) {
+                        if !model.statusMessage.isEmpty {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small).tint(HarvestTheme.blue)
+                                Text(model.statusMessage)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
+                            .padding(.top, HarvestDesignSystem.Spacing.sm)
+                        }
+                        LoadingState()
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(HarvestDesignSystem.Palette.groupedBackground)
             } else if currentResultsAreEmpty {
                 if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    !model.history.isEmpty {
@@ -6010,7 +6020,7 @@ struct NewsView: View {
             }
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .refreshable { await load(forceRefresh: true) }
+        .harvestRefreshable { await load(forceRefresh: true) }
         .navigationTitle("资讯").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if activeSource == .douban && doubanTags.count > 1 {

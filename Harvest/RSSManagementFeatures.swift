@@ -162,7 +162,7 @@ struct RSSManagementView: View {
         .searchable(text: $query, prompt: "搜索\(section.rawValue)")
         .toolbar { toolbar }
         .task(id: section) { await model.load(app, section: section) }
-        .refreshable { await model.load(app, section: section, force: true) }
+        .harvestRefreshable { await model.load(app, section: section, force: true) }
         .sheet(item: $editor) { target in
             RSSEditorSheet(target: target, model: model).environmentObject(app)
         }

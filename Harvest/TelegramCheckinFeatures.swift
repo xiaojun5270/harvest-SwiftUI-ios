@@ -1786,7 +1786,7 @@ struct TelegramBotsPanel: View {
                 .scrollDismissesKeyboard(.immediately)
                 .scrollContentBackground(.hidden)
                 .background(Color(uiColor: .systemGroupedBackground))
-                .refreshable { await controller.refreshConfiguredBots() }
+                .harvestRefreshable { await controller.refreshConfiguredBots() }
             }
         }
         .onAppear { controller.resumeForegroundScheduling() }
@@ -1997,13 +1997,9 @@ private struct TelegramBotDiscoverySheet: View {
         NavigationStack {
             Group {
                 if isLoading {
-                    VStack(spacing: 12) {
-                        ProgressView().controlSize(.large)
-                        Text("正在读取 Telegram Bot")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    LoadingState()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .background(HarvestDesignSystem.Palette.groupedBackground)
                 } else if let errorMessage {
                     VStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle.fill")

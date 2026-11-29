@@ -148,7 +148,7 @@ struct QBRSSManagementView: View {
             if downloaderID == 0 { downloaderID = model.downloaders.first?.id ?? 0 }
         }
         .task(id: "\(downloaderID)-\(withData)") { await model.load(app, id: downloaderID, withData: withData) }
-        .refreshable { await model.load(app, id: downloaderID, withData: withData) }
+        .harvestRefreshable { await model.load(app, id: downloaderID, withData: withData) }
         .sheet(item: $edit) { target in
             QBRSSActionSheet(target: target, downloaderID: downloaderID, model: model) {
                 await model.load(app, id: downloaderID, withData: withData)
