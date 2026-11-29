@@ -2656,22 +2656,38 @@ private struct DownloaderFleetOverview: View {
     private func fleetMetric(_ label: String, value: String, icon: String, color: Color) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 9, weight: .semibold))
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(color)
             Text(value)
                 .font(.caption.weight(.bold).monospacedDigit())
             Text(label)
-                .font(.system(size: 8))
+                .font(.caption2)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
         }
-        .frame(maxWidth: .infinity, minHeight: 28, alignment: .center)
+        .frame(maxWidth: .infinity, minHeight: 32, alignment: .center)
         .padding(.horizontal, 4)
-        .background(color.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
+    }
+}
+
+private struct TorrentListDestination: Identifiable, Hashable {
+    let downloader: DownloaderItem
+    var id: Int { downloader.id }
+
+    static func == (lhs: TorrentListDestination, rhs: TorrentListDestination) -> Bool {
+        lhs.downloader.id == rhs.downloader.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(downloader.id)
     }
 }
 
 struct DownloadsView: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.harvestCaptureScreenShare) private var captureScreenShare
     @StateObject private var model = DownloadsViewModel(includesTorrentData: false)
     @AppStorage(DownloaderRefreshDefaults.enabledKey) private var refreshEnabled = true
     @AppStorage(DownloaderRefreshDefaults.intervalKey) private var refreshInterval = DownloaderRefreshDefaults.interval
@@ -2679,7 +2695,7 @@ struct DownloadsView: View {
     @State private var showAddTorrent = false
     @State private var addTorrentDownloaderID = 0
     @State private var showAddDownloader = false
-    @State private var torrentListDownloader: DownloaderItem?
+    @State private var torrentListDestination: TorrentListDestination?
     @State private var editingDownloader: DownloaderItem?
     @State private var settingsDownloader: DownloaderItem?
     @State private var rssManagerDownloader: DownloaderItem?
@@ -2716,7 +2732,7 @@ struct DownloadsView: View {
                             ForEach(model.downloaders) { downloader in
                                 DownloaderCard(
                                     item: downloader,
-                                    onOpenTorrents: { torrentListDownloader = downloader },
+                                    onOpenTorrents: { torrentListDestination = TorrentListDestination(downloader: downloader) },
                                     onAddTorrent: {
                                         addTorrentDownloaderID = downloader.id
                                         showAddTorrent = true
@@ -2752,26 +2768,34 @@ struct DownloadsView: View {
         .navigationTitle("下载")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { Task { await refreshDownloaders() } } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .symbolRenderingMode(.hierarchical)
-                }
-                .accessibilityLabel("刷新下载器")
-                .help("刷新下载器")
-                Button { model.toggleRefreshPause(appState) } label: {
-                    Image(systemName: model.refreshPaused ? "play.fill" : "pause.fill")
-                        .symbolRenderingMode(.hierarchical)
-                }
-                .disabled(!model.refreshEnabled)
-                .accessibilityLabel(model.refreshPaused ? "恢复自动刷新" : "暂停自动刷新")
-                .help(model.refreshPaused ? "恢复自动刷新" : "暂停自动刷新")
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button { Task { await refreshDownloaders() } } label: { Label("刷新下载器", systemImage: "arrow.clockwise") }
+                    Button {
+                        HarvestHaptics.selection()
+                        model.toggleRefreshPause(appState)
+                    } label: {
+                        Label(
+                            model.refreshPaused ? "恢复自动刷新" : "暂停自动刷新",
+                            systemImage: model.refreshPaused ? "play.fill" : "pause.fill"
+                        )
+                    }
+                    .disabled(!model.refreshEnabled)
+                    Divider()
                     Button { showRefreshSettings = true } label: { Label("刷新设置", systemImage: "gearshape") }
                     Button { showAddDownloader = true } label: { Label("添加下载器", systemImage: "externaldrive.badge.plus") }
-                } label: { Image(systemName: "ellipsis.circle") }
+                    Divider()
+                    Button { captureScreenShare() } label: { Label("隐私截图分享", systemImage: "camera.viewfinder") }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .symbolRenderingMode(.hierarchical)
+                }
                 .accessibilityLabel("下载器操作")
             }
+        }
+        .navigationDestination(item: $torrentListDestination) { destination in
+            TorrentListView(initialDownloader: destination.downloader)
+                .environmentObject(appState)
         }
         .task {
             if model.isLoading, appState.beginInitialPageLoad("downloads") {
@@ -2810,17 +2834,6 @@ struct DownloadsView: View {
                 .environmentObject(appState)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-        }
-        .sheet(item: $torrentListDownloader) { downloader in
-            NavigationStack {
-                TorrentListView(initialDownloader: downloader)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { torrentListDownloader = nil }
-                        }
-                    }
-            }
-            .environmentObject(appState)
         }
         .sheet(item: $editingDownloader) { downloader in
             DownloaderEditorSheet(downloader: downloader) { await model.load(appState) }
@@ -3429,7 +3442,7 @@ struct DownloaderCard: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .font(.system(size: 9, weight: .medium))
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
             }
             .layoutPriority(1)
@@ -3457,71 +3470,78 @@ struct DownloaderCard: View {
                 Image(systemName: "ellipsis.circle")
                     .font(.body)
                     .foregroundStyle(accentColor)
-                    .frame(width: 26, height: 26)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("下载器操作")
         }
     }
 
     private func speedPanel(_ label: String, speed: Double, session: Double, icon: String, color: Color) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 18, height: 18)
-                .background(color, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 6) {
+            Image(systemName: icon == "arrow.down" ? "arrow.down.circle.fill" : "arrow.up.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 1) {
                 Text(label)
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(formatBytes(session))
-                    .font(.system(size: 7).monospacedDigit())
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.65)
+                    .minimumScaleFactor(0.72)
             }
             Spacer(minLength: 3)
             Text(formatSpeed(speed))
                 .font(.caption.weight(.bold).monospacedDigit())
                 .foregroundStyle(color)
                 .lineLimit(1)
-                .minimumScaleFactor(0.55)
+                .minimumScaleFactor(0.65)
         }
-        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2)
-        .background(color.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous))
     }
 
     private func compactMetric(_ label: String, value: String, color: Color) -> some View {
-        VStack(spacing: 1) {
+        VStack(spacing: 2) {
             Text(value)
-                .font(.caption2.weight(.bold).monospacedDigit())
+                .font(.caption.weight(.bold).monospacedDigit())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.48)
+                .minimumScaleFactor(0.65)
             Text(label)
-                .font(.system(size: 8, weight: .medium))
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.78)
         }
-        .frame(maxWidth: .infinity, minHeight: 24)
-        .padding(.horizontal, 3)
-        .background(color.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 34)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.07), in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
     }
 
     private func quickAction(_ label: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            HarvestHaptics.selection()
+            action()
+        } label: {
             HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(color)
                 Text(label)
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
             }
-            .frame(maxWidth: .infinity, minHeight: 28)
-            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .background(HarvestDesignSystem.Palette.subtleFill, in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -3529,7 +3549,7 @@ struct DownloaderCard: View {
 
     private func limitValue(_ icon: String, value: String, color: Color) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: icon).font(.system(size: 9, weight: .bold))
+            Image(systemName: icon).font(.caption2.weight(.bold))
             Text(value).monospacedDigit()
         }
         .font(.caption2.weight(.semibold))
@@ -3770,9 +3790,9 @@ struct TorrentListView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("任务概览")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.headline.weight(.semibold))
                     Text("当前显示 \(model.filtered.count) / \(downloaderTorrents.count)")
-                        .font(.system(size: 10))
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
@@ -3782,7 +3802,7 @@ struct TorrentListView: View {
                     Label(formatSpeed(downloaderTorrents.reduce(0) { $0 + $1.uploadSpeed }), systemImage: "arrow.up")
                         .foregroundStyle(HarvestTheme.green)
                 }
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .font(.caption2.weight(.semibold).monospacedDigit())
             }
             HStack(spacing: 5) {
                 summaryMetric("下载中", value: "\(downloaderTorrents.filter { $0.downloadSpeed > 0 }.count)", color: HarvestTheme.blue)
@@ -3797,33 +3817,37 @@ struct TorrentListView: View {
     private func summaryMetric(_ label: String, value: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(value)
-                .font(.system(size: 13, weight: .bold).monospacedDigit())
+                .font(.subheadline.weight(.bold).monospacedDigit())
                 .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
             Text(label)
-                .font(.system(size: 8, weight: .medium))
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(color.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
     }
 
     private var torrentStatusStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 ForEach(model.statusFilters, id: \.self) { status in
                     Button {
+                        HarvestHaptics.selection()
                         model.filter = status
                     } label: {
                         Text(status)
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(model.filter == status ? Color.white : Color.secondary)
-                            .padding(.horizontal, 10)
-                            .frame(height: 27)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 32)
                             .background(
-                                model.filter == status ? HarvestTheme.blue : Color.primary.opacity(0.055),
+                                model.filter == status ? HarvestTheme.blue : HarvestDesignSystem.Palette.subtleFill,
                                 in: Capsule()
                             )
                     }
@@ -4159,17 +4183,17 @@ struct TorrentRow: View {
     private var torrentTitleBlock: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(item.name)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(2)
-                .minimumScaleFactor(0.82)
+                .minimumScaleFactor(0.84)
                 .allowsTightening(true)
             if !item.subtitle.isEmpty, item.subtitle != item.name {
                 Text(item.subtitle)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.8)
             }
             metadataView
         }
@@ -4212,8 +4236,10 @@ struct TorrentRow: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 24, height: 24)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
         }
     }
 
@@ -4227,7 +4253,7 @@ struct TorrentRow: View {
             Label(formatSpeed(item.uploadSpeed), systemImage: "arrow.up")
                 .foregroundStyle(HarvestTheme.green)
         }
-        .font(.system(size: 9, weight: .medium).monospacedDigit())
+        .font(.caption2.weight(.medium).monospacedDigit())
         .foregroundStyle(.secondary)
     }
 
@@ -4280,10 +4306,10 @@ struct TorrentRow: View {
                     .layoutPriority(-1)
             }
         }
-        .font(.system(size: 9, weight: .medium))
+        .font(.caption2.weight(.medium))
         .foregroundStyle(.secondary)
         .lineLimit(1)
-        .minimumScaleFactor(0.68)
+        .minimumScaleFactor(0.75)
         .allowsTightening(true)
     }
 
@@ -4314,17 +4340,21 @@ struct TorrentRow: View {
     }
 
     private func torrentFact(_ label: String, value: String) -> some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 1) {
             Text(value)
-                .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                .font(.caption2.weight(.semibold).monospacedDigit())
                 .lineLimit(1)
-                .minimumScaleFactor(0.55)
+                .minimumScaleFactor(0.7)
             Text(label)
-                .font(.system(size: 7))
+                .font(.caption2)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
         }
-        .frame(maxWidth: .infinity, minHeight: 22)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 30)
+        .padding(.horizontal, 2)
+        .padding(.vertical, 2)
+        .background(HarvestDesignSystem.Palette.subtleFill, in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
     }
 
     private func copyButton(_ title: String, value: String, icon: String) -> some View {
@@ -4685,7 +4715,7 @@ struct TorrentDetailSheet: View {
                 .minimumScaleFactor(0.5)
                 .foregroundStyle(color)
             Text(label)
-                .font(.system(size: 9))
+                .font(.caption2)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
@@ -5058,7 +5088,7 @@ private struct TorrentFileTreeLabel: View {
                     Text("\(node.children.count) 项").font(.caption2).foregroundStyle(.secondary)
                 } else if let priorityText = filePriorityText {
                     Text(priorityText)
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(filePriorityColor)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)

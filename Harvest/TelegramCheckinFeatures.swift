@@ -1862,10 +1862,10 @@ struct TelegramBotsPanel: View {
                 } else {
                     VStack(spacing: 2) {
                         ProgressView().controlSize(.mini).tint(HarvestTheme.green)
-                        Text("执行中").font(.system(size: 8, weight: .semibold))
+                        Text("执行中").font(.caption2.weight(.semibold)).minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(HarvestTheme.green)
-                    .frame(width: 48, height: 40)
+                    .frame(width: 52, height: 42)
                 }
             }
             .buttonStyle(.plain)
@@ -1911,12 +1911,13 @@ struct TelegramBotsPanel: View {
     private func tgToolbarLabel(icon: String, title: String, color: Color) -> some View {
         VStack(spacing: 2) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
             Text(title)
-                .font(.system(size: 9, weight: .semibold))
+                .font(.caption2.weight(.semibold))
+                .minimumScaleFactor(0.8)
         }
         .foregroundStyle(color)
-        .frame(width: 48, height: 40)
+        .frame(width: 52, height: 42)
         .contentShape(Rectangle())
     }
 
@@ -2195,17 +2196,40 @@ private struct TelegramBotCard: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
-                Button(action: onHistory) {
+                Button {
+                    HarvestHaptics.selection()
+                    onHistory()
+                } label: {
                     Image(systemName: "clock.arrow.circlepath")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 34, height: 34)
+                        .background(HarvestDesignSystem.Palette.subtleFill, in: Circle())
+                        .contentShape(Circle())
                 }
                 .accessibilityLabel("执行记录")
-                Button(action: onOpen) {
+                Button {
+                    HarvestHaptics.selection()
+                    onOpen()
+                } label: {
                     Image(systemName: "arrow.up.right.square")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 34, height: 34)
+                        .background(HarvestDesignSystem.Palette.subtleFill, in: Circle())
+                        .contentShape(Circle())
                 }
                 .accessibilityLabel("打开 Telegram")
-                Button(action: onRun) {
-                    if isRunning { ProgressView().controlSize(.small) }
-                    else { Image(systemName: "checkmark.seal.fill") }
+                Button {
+                    HarvestHaptics.impact(.light)
+                    onRun()
+                } label: {
+                    Group {
+                        if isRunning { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "checkmark.seal.fill").font(.subheadline.weight(.semibold)) }
+                    }
+                    .frame(width: 34, height: 34)
+                    .background(HarvestTheme.green.opacity(0.14), in: Circle())
+                    .foregroundStyle(HarvestTheme.green)
+                    .contentShape(Circle())
                 }
                 .disabled(!canRun || isRunning || !bot.isEnabled)
                 .accessibilityLabel("立即签到")

@@ -4650,13 +4650,14 @@ struct ResourceRowItem: View {
                 .foregroundStyle(HarvestTheme.purple)
             ForEach(Array(badges.prefix(limit).enumerated()), id: \.offset) { _, badge in
                 Text(badge.text)
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
+                    .minimumScaleFactor(0.8)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 5)
-                    .frame(height: 14)
-                    .background(badge.tint, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(badge.tint, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             }
         }
     }
@@ -4689,7 +4690,8 @@ private func resourcePosterPlaceholder(
         .padding(8)
         if let category, !category.isEmpty {
             Text(category)
-                .font(.system(size: 8, weight: .semibold))
+                .font(.caption2.weight(.semibold))
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .padding(.horizontal, 7)
@@ -6434,26 +6436,28 @@ struct MediaCarousel: View {
                                         HStack(spacing: 4) {
                                             Text(item.source)
                                                 .padding(.horizontal, 6)
-                                                .padding(.vertical, 4)
-                                                .background(.black.opacity(0.58), in: Capsule())
+                                                .padding(.vertical, 3)
+                                                .background(.black.opacity(0.62), in: Capsule())
                                             if item.hasLinewatch {
                                                 Text("可播")
                                                     .padding(.horizontal, 6)
-                                                    .padding(.vertical, 4)
-                                                    .background(HarvestTheme.green.opacity(0.90), in: Capsule())
+                                                    .padding(.vertical, 3)
+                                                    .background(HarvestTheme.green.opacity(0.92), in: Capsule())
                                             }
                                         }
-                                        .font(.system(size: 9, weight: .bold))
+                                        .font(.caption2.weight(.bold))
+                                        .minimumScaleFactor(0.8)
                                         .foregroundStyle(.white)
                                         .padding(6)
 
                                         if item.score > 0 {
                                             Text(String(format: "★ %.1f", item.score))
-                                                .font(.system(size: 9, weight: .bold))
+                                                .font(.caption2.weight(.bold))
+                                                .minimumScaleFactor(0.8)
                                                 .foregroundStyle(.white)
                                                 .padding(.horizontal, 6)
-                                                .padding(.vertical, 4)
-                                                .background(HarvestTheme.amber.opacity(0.88), in: Capsule())
+                                                .padding(.vertical, 3)
+                                                .background(HarvestTheme.amber.opacity(0.92), in: Capsule())
                                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                                                 .padding(6)
                                         }

@@ -1797,6 +1797,7 @@ struct SitesView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.openURL) private var openURL
     @Environment(\.harvestFlowEffectsPaused) private var parentFlowEffectsPaused
+    @Environment(\.harvestCaptureScreenShare) private var captureScreenShare
     @StateObject private var model = SitesViewModel()
     @State private var selectedSection: SitesContentSection = .sites
     @State private var showAdd = false
@@ -1821,16 +1822,6 @@ struct SitesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("站点类型", selection: $selectedSection) {
-                ForEach(SitesContentSection.allCases) { section in
-                    Text(section.rawValue).tag(section)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 3)
-
             if selectedSection == .sites {
                 SiteSearchFilterBar(
                     model: model,
@@ -1845,6 +1836,7 @@ struct SitesView: View {
                     signAll: {
                         Task { await runGlobalAction(APIPath.siteSign) }
                     },
+                    shareScreen: captureScreenShare,
                     isRunningGlobalAction: isRunningGlobalAction
                 )
                 Group {
@@ -1937,6 +1929,20 @@ struct SitesView: View {
         }
         .navigationTitle("站点")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("站点类型", selection: $selectedSection) {
+                    ForEach(SitesContentSection.allCases) { section in
+                        Text(section.rawValue).tag(section)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 156)
+                .onChange(of: selectedSection) { _, _ in
+                    HarvestHaptics.selection()
+                }
+            }
+        }
         // The shell may be created before the stored session finishes restoring.
         // Always run the cache-first load for this session so a late session
         // callback cannot leave the page stuck on the initial synchronizing view.
@@ -2135,6 +2141,7 @@ private struct SiteSearchFilterBar: View {
     let openTimeline: () -> Void
     let refreshAll: () -> Void
     let signAll: () -> Void
+    let shareScreen: () -> Void
     let isRunningGlobalAction: Bool
 
     var body: some View {
@@ -2237,11 +2244,12 @@ private struct SiteSearchFilterBar: View {
                     .foregroundStyle(HarvestTheme.blue)
                 if model.activeFilterCount > 0 {
                     Text("\(min(model.activeFilterCount, 99))")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.caption2.weight(.bold))
+                        .minimumScaleFactor(0.72)
                         .foregroundStyle(.white)
-                        .frame(minWidth: 13, minHeight: 13)
+                        .frame(minWidth: 15, minHeight: 15)
                         .background(HarvestTheme.coral, in: Circle())
-                        .offset(x: -2, y: 2)
+                        .offset(x: -1, y: 1)
                 }
             }
             .frame(width: 38, height: 38)
@@ -2277,6 +2285,9 @@ private struct SiteSearchFilterBar: View {
                     Label("全部站点签到", systemImage: "checkmark.seal")
                 }
                 .disabled(isRunningGlobalAction)
+                Button(action: shareScreen) {
+                    Label("隐私截图分享", systemImage: "camera.viewfinder")
+                }
             }
         } label: {
             Group {
@@ -3830,7 +3841,9 @@ struct SiteRow: View {
             Spacer(minLength: 4)
             Button(action: onEditCredentials) {
                 Image(systemName: "key.horizontal.fill")
-                    .frame(width: 28, height: 28)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(HarvestTheme.amber)
@@ -3838,7 +3851,9 @@ struct SiteRow: View {
             .help("更新凭证")
             Button(action: onRetry) {
                 Image(systemName: "arrow.clockwise")
-                    .frame(width: 28, height: 28)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(HarvestTheme.blue)
@@ -4255,18 +4270,19 @@ private struct SiteHeaderCompactMetric: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 2) {
+        HStack(alignment: .center, spacing: 3) {
             Image(systemName: icon)
-                .font(.system(size: 6.5, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 14, height: 14, alignment: .center)
-                .background(color, in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(color)
             Text(value)
-                .font(.system(size: 8, weight: .bold).monospacedDigit())
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .foregroundStyle(color)
                 .lineLimit(1)
-                .minimumScaleFactor(0.55)
+                .minimumScaleFactor(0.75)
         }
-        .frame(minHeight: 16, alignment: .center)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(color.opacity(0.11), in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label) \(value)")
     }

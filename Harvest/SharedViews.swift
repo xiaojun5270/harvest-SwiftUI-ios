@@ -1906,6 +1906,71 @@ struct AccountSwitcherView: View {
     }
 }
 
+private struct HarvestCaptureScreenShareKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
+}
+
+extension EnvironmentValues {
+    var harvestCaptureScreenShare: () -> Void {
+        get { self[HarvestCaptureScreenShareKey.self] }
+        set { self[HarvestCaptureScreenShareKey.self] = newValue }
+    }
+}
+
+private struct HarvestShellChromeModifier: ViewModifier {
+    @EnvironmentObject private var appState: AppState
+    let availableAppUpdate: String?
+    let onOpenAppUpdate: () -> Void
+    let onOpenNotices: () -> Void
+    let onOpenSettings: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .harvestNavigationChrome()
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    BrandMark(size: 30)
+                        .accessibilityHidden(true)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if availableAppUpdate != nil {
+                        Button(action: onOpenAppUpdate) {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(HarvestTheme.coral)
+                        }
+                        .accessibilityLabel("发现 APP 新版本")
+                    }
+                    Button(action: onOpenNotices) {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: appState.unreadNoticeCount > 0 ? "bell.fill" : "bell")
+                                .symbolRenderingMode(.hierarchical)
+                                .frame(width: 26, height: 26)
+                            if appState.unreadNoticeCount > 0 {
+                                Text(appState.unreadNoticeCount > 99 ? "99+" : "\(appState.unreadNoticeCount)")
+                                    .font(.caption2.weight(.bold))
+                                    .minimumScaleFactor(0.75)
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, appState.unreadNoticeCount > 9 ? 4 : 3)
+                                    .frame(minWidth: 15, minHeight: 15)
+                                    .background(HarvestTheme.coral, in: Capsule())
+                                    .offset(x: 7, y: -5)
+                            }
+                        }
+                        .frame(width: 34, height: 30)
+                    }
+                    .accessibilityLabel("消息")
+                    Button(action: onOpenSettings) {
+                        Image(systemName: "gearshape.fill")
+                            .symbolRenderingMode(.hierarchical)
+                    }
+                    .accessibilityLabel("设置")
+                }
+            }
+    }
+}
+
 struct MainShellView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.scenePhase) private var scenePhase
@@ -1917,6 +1982,9 @@ struct MainShellView: View {
     @State private var selectedTab = 2
     @State private var lastNonSearchTab = 2
     @State private var didRestoreInitialTab = false
+    @State private var capturedShareImage: UIImage?
+    @State private var showingCapturedShare = false
+    @State private var isCapturingScreen = false
 
     private var showsNewsTab: Bool {
         appState.mediaTMDBEnabled || appState.mediaDoubanEnabled
@@ -1932,68 +2000,21 @@ struct MainShellView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if #available(iOS 18.0, *) {
-                    modernTabView
-                } else {
-                    legacyTabView
-                }
-            }
-            .harvestNavigationChrome()
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar((selectedTab == 1 || selectedTab == 5) ? .hidden : .visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    BrandMark(size: 38)
-                        .scaleEffect(1.16)
-                        .frame(width: 38, height: 38)
-                        .clipShape(Circle())
-                        .contentShape(Circle())
-                        .accessibilityHidden(true)
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    CurrentScreenShareButton()
-                        .environmentObject(appState)
-                    if availableAppUpdate != nil {
-                        Button {
-                            showingAppUpdate = true
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(HarvestTheme.coral)
-                        }
-                        .accessibilityLabel("发现 APP 新版本")
-                    }
-                    Button { showingNotices = true } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: appState.unreadNoticeCount > 0 ? "bell.fill" : "bell")
-                                .symbolRenderingMode(.hierarchical)
-                                .frame(width: 26, height: 26)
-                            if appState.unreadNoticeCount > 0 {
-                                Text(appState.unreadNoticeCount > 99 ? "99+" : "\(appState.unreadNoticeCount)")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, appState.unreadNoticeCount > 9 ? 4 : 3)
-                                    .frame(minWidth: 15, minHeight: 15)
-                                    .background(HarvestTheme.coral, in: Capsule())
-                                    .offset(x: 7, y: -5)
-                            }
-                        }
-                        .frame(width: 34, height: 30)
-                    }
-                        .accessibilityLabel("消息")
-                    Button { showingSettings = true } label: {
-                        Image(systemName: "gearshape.fill").symbolRenderingMode(.hierarchical)
-                    }
-                        .accessibilityLabel("设置")
-                }
+        Group {
+            if #available(iOS 18.0, *) {
+                modernTabView
+            } else {
+                legacyTabView
             }
         }
+        .environment(\.harvestCaptureScreenShare, { triggerScreenShare() })
         .sheet(isPresented: $showingSettings) { SettingsView().environmentObject(appState) }
         .sheet(isPresented: $showingNotices) { NoticeView().environmentObject(appState).presentationDetents([.large]) }
         .sheet(isPresented: $showingAppUpdate) {
             AppUpdatePromptView().environmentObject(appState).presentationDetents([.large])
+        }
+        .sheet(isPresented: $showingCapturedShare) {
+            if let capturedShareImage { ActivityShareSheet(items: [capturedShareImage]) }
         }
         .task(id: appState.autoRefreshMinutes) {
             while !Task.isCancelled {
@@ -2083,22 +2104,37 @@ struct MainShellView: View {
         TabView(selection: $selectedTab) {
             if showsNewsTab {
                 Tab("资讯", systemImage: "newspaper.fill", value: 0) {
-                    NewsView()
+                    NavigationStack {
+                        NewsView()
+                            .modifier(shellChrome)
+                    }
                 }
             }
             if showsAdminTabs {
                 Tab("站点", systemImage: "globe.asia.australia.fill", value: 1) {
-                    SitesView()
+                    NavigationStack {
+                        SitesView()
+                            .modifier(shellChrome)
+                    }
                 }
                 Tab("仪表盘", systemImage: "chart.bar.xaxis", value: 2) {
-                    DashboardView()
+                    NavigationStack {
+                        DashboardView()
+                            .modifier(shellChrome)
+                    }
                 }
             }
             Tab("下载", systemImage: "arrow.down.circle.fill", value: 3) {
-                DownloadsView()
+                NavigationStack {
+                    DownloadsView()
+                        .modifier(shellChrome)
+                }
             }
             Tab("搜索", systemImage: "magnifyingglass", value: 5, role: .search) {
-                SearchView { selectedTab = lastNonSearchTab }
+                NavigationStack {
+                    SearchView { selectedTab = lastNonSearchTab }
+                        .toolbar(.hidden, for: .navigationBar)
+                }
             }
         }
         .tint(appState.accent.color)
@@ -2107,26 +2143,63 @@ struct MainShellView: View {
     private var legacyTabView: some View {
         TabView(selection: $selectedTab) {
             if showsNewsTab {
-                NewsView()
-                    .tabItem { Label("资讯", systemImage: "newspaper.fill") }
-                    .tag(0)
+                NavigationStack {
+                    NewsView()
+                        .modifier(shellChrome)
+                }
+                .tabItem { Label("资讯", systemImage: "newspaper.fill") }
+                .tag(0)
             }
             if showsAdminTabs {
-                SitesView()
-                    .tabItem { Label("站点", systemImage: "globe.asia.australia.fill") }
-                    .tag(1)
-                DashboardView()
-                    .tabItem { Label("仪表盘", systemImage: "chart.bar.xaxis") }
-                    .tag(2)
+                NavigationStack {
+                    SitesView()
+                        .modifier(shellChrome)
+                }
+                .tabItem { Label("站点", systemImage: "globe.asia.australia.fill") }
+                .tag(1)
+                NavigationStack {
+                    DashboardView()
+                        .modifier(shellChrome)
+                }
+                .tabItem { Label("仪表盘", systemImage: "chart.bar.xaxis") }
+                .tag(2)
             }
-            DownloadsView()
-                .tabItem { Label("下载", systemImage: "arrow.down.circle.fill") }
-                .tag(3)
-            SearchView { selectedTab = lastNonSearchTab }
-                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
-                .tag(5)
+            NavigationStack {
+                DownloadsView()
+                    .modifier(shellChrome)
+            }
+            .tabItem { Label("下载", systemImage: "arrow.down.circle.fill") }
+            .tag(3)
+            NavigationStack {
+                SearchView { selectedTab = lastNonSearchTab }
+                    .toolbar(.hidden, for: .navigationBar)
+            }
+            .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+            .tag(5)
         }
         .tint(appState.accent.color)
+    }
+
+    private var shellChrome: HarvestShellChromeModifier {
+        HarvestShellChromeModifier(
+            availableAppUpdate: availableAppUpdate,
+            onOpenAppUpdate: { showingAppUpdate = true },
+            onOpenNotices: { showingNotices = true },
+            onOpenSettings: { showingSettings = true }
+        )
+    }
+
+    @MainActor private func triggerScreenShare() {
+        guard !isCapturingScreen else { return }
+        isCapturingScreen = true
+        Task { @MainActor in
+            defer { isCapturingScreen = false }
+            // Wait briefly for any open Menu popover to dismiss before capturing.
+            try? await Task.sleep(for: .milliseconds(240))
+            guard let image = await captureCurrentScreenImage(appState) else { return }
+            capturedShareImage = image
+            showingCapturedShare = true
+        }
     }
 
     private func presentPendingNoticeIfNeeded() {
@@ -2221,6 +2294,41 @@ struct ManualTaskFeedbackOverlay: View {
     }
 }
 
+@MainActor
+func captureCurrentScreenImage(_ appState: AppState) async -> UIImage? {
+    guard let window = UIApplication.shared.connectedScenes
+        .compactMap({ $0 as? UIWindowScene })
+        .flatMap({ $0.windows })
+        .first(where: { $0.isKeyWindow }) else {
+        appState.presentedError = "无法获取当前页面截图"
+        return nil
+    }
+    let restorePrivacy = !appState.privacyMode
+    if restorePrivacy {
+        appState.setPrivacyMode(true)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async {
+                window.setNeedsLayout()
+                window.layoutIfNeeded()
+                DispatchQueue.main.async {
+                    window.setNeedsLayout()
+                    window.layoutIfNeeded()
+                    continuation.resume()
+                }
+            }
+        }
+    }
+    defer {
+        if restorePrivacy { appState.setPrivacyMode(false) }
+    }
+    let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+    return renderer.image { context in
+        if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+            window.layer.render(in: context.cgContext)
+        }
+    }
+}
+
 struct CurrentScreenShareButton: View {
     @EnvironmentObject private var appState: AppState
     @State private var shareImage: UIImage?
@@ -2246,47 +2354,11 @@ struct CurrentScreenShareButton: View {
 
     @MainActor private func captureAndShare() async {
         guard !isCapturing else { return }
-        guard let window = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .flatMap({ $0.windows })
-            .first(where: { $0.isKeyWindow }) else {
-            appState.presentedError = "无法获取当前页面截图"
-            return
-        }
         isCapturing = true
-        let restorePrivacy = !appState.privacyMode
-        if restorePrivacy {
-            appState.setPrivacyMode(true)
-            await waitForScreenUpdate(window)
-        }
-
-        defer {
-            if restorePrivacy { appState.setPrivacyMode(false) }
-            isCapturing = false
-        }
-
-        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
-        let image = renderer.image { context in
-            if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
-                window.layer.render(in: context.cgContext)
-            }
-        }
+        defer { isCapturing = false }
+        guard let image = await captureCurrentScreenImage(appState) else { return }
         shareImage = image
         showingShare = true
-    }
-
-    @MainActor private func waitForScreenUpdate(_ window: UIWindow) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            DispatchQueue.main.async {
-                window.setNeedsLayout()
-                window.layoutIfNeeded()
-                DispatchQueue.main.async {
-                    window.setNeedsLayout()
-                    window.layoutIfNeeded()
-                    continuation.resume()
-                }
-            }
-        }
     }
 }
 

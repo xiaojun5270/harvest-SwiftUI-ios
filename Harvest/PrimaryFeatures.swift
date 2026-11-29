@@ -1604,6 +1604,7 @@ private struct DashboardCacheClearSheet: View {
 
 struct DashboardView: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.harvestCaptureScreenShare) private var captureScreenShare
     @StateObject private var model = DashboardViewModel()
     @AppStorage("dashboard.trendDays") private var trendDays = 7
     @AppStorage("dashboard.autoRefresh") private var autoRefresh = true
@@ -1666,37 +1667,6 @@ struct DashboardView: View {
             .padding(.vertical, HarvestDesignSystem.Spacing.sm)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack(spacing: 8) {
-                Spacer()
-                Button { showSettings = true } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 42, height: 42)
-                        .background(HarvestTheme.blue, in: Circle())
-                        .overlay { Circle().stroke(Color.white.opacity(0.62), lineWidth: 0.8) }
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
-                .accessibilityLabel("仪表盘卡片设置")
-                Button { showCacheClear = true } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 42, height: 42)
-                        .background(HarvestTheme.coral, in: Circle())
-                        .overlay { Circle().stroke(Color.white.opacity(0.62), lineWidth: 0.8) }
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
-                .accessibilityLabel("缓存清理")
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
-        }
         .refreshable { await model.load(appState, days: trendDays) }
         .onAppear { migrateDesignationOrderIfNeeded() }
         .task(id: "\(trendDays)-\(autoRefresh)-\(refreshInterval)") {
@@ -1739,31 +1709,30 @@ struct DashboardView: View {
         .navigationTitle("仪表盘")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button { Task { await runGlobal(APIPath.siteStatus) } } label: { Label("刷新全部站点", systemImage: "arrow.clockwise") }
-                    Button { Task { await runGlobal(APIPath.siteSign) } } label: { Label("全部站点签到", systemImage: "checkmark.seal") }
-                    Button { showCacheClear = true } label: { Label("缓存清理", systemImage: "trash.slash") }
+                    Section("数据操作") {
+                        Button { Task { await runGlobal(APIPath.siteStatus) } } label: { Label("刷新全部站点", systemImage: "arrow.clockwise") }
+                        Button { Task { await runGlobal(APIPath.siteSign) } } label: { Label("全部站点签到", systemImage: "checkmark.seal") }
+                    }
+                    Section("视图与分享") {
+                        Button { showSettings = true } label: { Label("仪表盘卡片设置", systemImage: "slider.horizontal.3") }
+                        Button { Task { await renderShareImage() } } label: { Label("分享仪表盘长图", systemImage: "square.and.arrow.up") }
+                            .disabled(isRenderingShare)
+                        Button { captureScreenShare() } label: { Label("隐私截图分享", systemImage: "camera.viewfinder") }
+                    }
+                    Section("维护") {
+                        Button(role: .destructive) { showCacheClear = true } label: { Label("缓存清理", systemImage: "trash") }
+                    }
                 } label: {
-                    FlowingSymbolBadge(
-                        icon: "bolt.fill",
-                        color: HarvestTheme.amber,
-                        size: 26
-                    )
+                    if isRenderingShare {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "ellipsis.circle")
+                            .symbolRenderingMode(.hierarchical)
+                    }
                 }
-                .accessibilityLabel("仪表盘快捷操作")
-                Button {
-                    Task { await renderShareImage() }
-                } label: {
-                    FlowingSymbolBadge(
-                        icon: "square.and.arrow.up",
-                        color: HarvestTheme.blue,
-                        size: 26,
-                        showsProgress: isRenderingShare
-                    )
-                }
-                    .disabled(isRenderingShare)
-                    .accessibilityLabel("分享仪表盘长图")
+                .accessibilityLabel("仪表盘更多操作")
             }
         }
         .sheet(isPresented: $showSettings) {
@@ -2913,14 +2882,15 @@ private struct DashboardSiteStatusView: View {
                         HStack(spacing: 5) {
                             dashboardRank(index + 1, color: HarvestTheme.blue, compact: true)
                             Text(privacyMaskedText(item.name, enabled: privacy))
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.caption.weight(.semibold))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if item.published > 0 {
                                 Label(formatCompactNumber(item.published), systemImage: "paperplane.fill")
-                                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(HarvestTheme.coral)
-                                    .padding(.horizontal, 5)
+                                    .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(HarvestTheme.coral.opacity(0.09), in: Capsule())
                                     .fixedSize(horizontal: true, vertical: false)
@@ -2965,17 +2935,17 @@ private struct DashboardSiteStatusView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.system(size: 9, weight: .bold))
-                    .frame(width: 10)
+                    .font(.caption2.weight(.bold))
+                    .frame(width: 11)
                 Text(label)
                     .foregroundStyle(.secondary)
                 Text(dashboardCompactBytes(value))
                     .foregroundStyle(color)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-                .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.62)
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
             DashboardMetricBar(
                 value: value,
                 maximum: maximum,
@@ -3264,9 +3234,11 @@ private struct DistributionView: View {
                             .minimumScaleFactor(0.68)
                             .frame(width: 86, alignment: .trailing)
                             Text(dashboardPercentage(item.value, total: total))
-                                .font(.system(size: 9, weight: .bold, design: .rounded).monospacedDigit())
+                                .font(.caption2.weight(.bold).monospacedDigit())
                                 .foregroundStyle(metric.color)
-                                .frame(width: 34, alignment: .trailing)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                                .frame(width: 38, alignment: .trailing)
                         }
                         DashboardMetricBar(
                             value: item.value,
