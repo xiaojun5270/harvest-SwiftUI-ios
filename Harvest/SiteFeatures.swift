@@ -4079,7 +4079,7 @@ struct SiteRow: View {
     private func siteLogo(size: CGFloat, isVisible: Bool) -> some View {
         return ZStack {
             Circle()
-                .fill(Color.white)
+                .fill(HarvestDesignSystem.Palette.mediaPlate)
             Group {
                 if isVisible {
                     CachedAnimatedRemoteImageCandidates(
@@ -4192,7 +4192,13 @@ struct SiteRow: View {
         return "\(days / 365)年前"
     }
 
-    private var ratioText: String { "\(integerMetricText(site.ratio))%" }
+    private var ratioText: String {
+        if site.downloaded <= 0, site.uploaded > 0 { return "∞" }
+        guard site.ratio.isFinite else { return "∞" }
+        if site.ratio >= 100 { return String(format: "%.0f", site.ratio) }
+        if site.ratio >= 10 { return String(format: "%.1f", site.ratio) }
+        return String(format: "%.2f", site.ratio)
+    }
     private var ratioColor: Color { site.downloaded > 0 && site.ratio < 1 ? HarvestTheme.coral : HarvestTheme.teal }
     private func wanMetricText(_ value: Double) -> String {
         guard abs(value) >= 10_000 else { return integerMetricText(value) }
@@ -8518,7 +8524,7 @@ private struct SiteDetailIcon: View {
     var body: some View {
         let size: CGFloat = 64
         ZStack {
-            Circle().fill(Color.white)
+            Circle().fill(HarvestDesignSystem.Palette.mediaPlate)
             CachedAnimatedRemoteImageCandidates(
                 candidates: iconCandidates,
                 maximumPixelSize: size * UIScreen.main.scale

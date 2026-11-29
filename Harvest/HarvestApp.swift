@@ -167,8 +167,8 @@ private final class ManualTaskFeedbackWindow {
 struct LaunchView: View {
     var body: some View {
         ZStack {
-            // Keep the in-app restore screen visually identical to the native launch screen.
-            Color.white.ignoresSafeArea()
+            // Keep the in-app restore screen visually identical to the native launch screen in both Light and Dark modes.
+            Color("LaunchBackground").ignoresSafeArea()
             VStack(spacing: 16) {
                 BrandMark(size: 84)
                 ProgressView()
@@ -190,22 +190,25 @@ struct BrandMark: View {
                     .resizable()
                     .renderingMode(.original)
                     .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .background(HarvestDesignSystem.Palette.mediaPlate, in: RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
             } else {
                 Image("LaunchMark")
                     .resizable()
                     .renderingMode(.original)
                     .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
             }
         }
-            .scaledToFit()
-            .frame(width: size, height: size)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
-            .accessibilityLabel("Harvest")
-            .id(revision)
-            .onReceive(NotificationCenter.default.publisher(for: .harvestBrandMarkChanged)) { _ in
-                revision &+= 1
-            }
+        .accessibilityLabel("Harvest")
+        .id(revision)
+        .onReceive(NotificationCenter.default.publisher(for: .harvestBrandMarkChanged)) { _ in
+            revision &+= 1
+        }
     }
 }
 

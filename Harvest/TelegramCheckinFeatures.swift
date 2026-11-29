@@ -2133,14 +2133,13 @@ private struct TelegramBotCard: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
                 ZStack {
-                    Circle().fill(Color.white)
-                    Circle().fill(HarvestTheme.blue.opacity(0.12)).padding(2)
+                    Circle().fill(HarvestTheme.blue.opacity(0.14))
                     Image(systemName: "paperplane.fill")
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(HarvestTheme.blue)
-                    FlowingCircleBorder(color: bot.isEnabled ? HarvestTheme.blue : Color.secondary, lineWidth: 1.8)
+                    FlowingCircleBorder(color: bot.isEnabled ? HarvestTheme.blue : Color.secondary, lineWidth: 1.5)
                 }
-                .frame(width: 46, height: 46)
+                .frame(width: 44, height: 44)
                 .opacity(bot.isEnabled ? 1 : 0.55)
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -2214,17 +2213,9 @@ private struct TelegramBotCard: View {
             .buttonStyle(.borderless)
             .foregroundStyle(HarvestTheme.blue)
         }
-        .padding(11)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
-                .stroke(status.color.opacity(0.18), lineWidth: 0.8)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 2)
+        .harvestCard(.tinted(status.color))
+        .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
+        .padding(.vertical, 3)
     }
 
     private var botStatistics: some View {

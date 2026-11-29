@@ -2638,17 +2638,8 @@ private struct DownloaderFleetOverview: View {
                 .accessibilityLabel("下载器实时速度趋势")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.07), lineWidth: 0.75)
-        }
-        .padding(.horizontal, 16)
+        .harvestCard(.compact)
+        .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
     }
 
     private func fleetSpeed(_ icon: String, value: String, color: Color) -> some View {
@@ -3265,16 +3256,7 @@ struct DownloaderSelectionSheet: View {
                                     dismiss()
                                 } label: {
                                     DownloaderIdentityRow(downloader: downloader, showsChevron: true, compact: true)
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 7)
-                                        .background(
-                                            Color(uiColor: .secondarySystemGroupedBackground),
-                                            in: RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
-                                        )
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
-                                                .stroke(Color.primary.opacity(0.07), lineWidth: 0.8)
-                                        }
+                                        .harvestCard(.compact)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -3809,12 +3791,7 @@ struct TorrentListView: View {
                 summaryMetric("错误", value: "\(downloaderTorrents.filter(\.hasError).count)", color: HarvestTheme.coral)
             }
         }
-        .padding(9)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.07), lineWidth: 0.75)
-        }
+        .harvestCard(.compact)
     }
 
     private func summaryMetric(_ label: String, value: String, color: Color) -> some View {

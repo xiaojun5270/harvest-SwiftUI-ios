@@ -1643,7 +1643,7 @@ struct DashboardView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(spacing: 9) {
+            LazyVStack(spacing: HarvestDesignSystem.Spacing.sm) {
                 if model.isLoading && !model.usingCachedData && !model.hasDisplayableData {
                     LoadingState()
                 } else {
@@ -1662,8 +1662,8 @@ struct DashboardView: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
+            .padding(.vertical, HarvestDesignSystem.Spacing.sm)
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -2414,15 +2414,7 @@ private struct DashboardHeroView: View {
 
             liveSpeedSection
         }
-        .padding(12)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
-                .stroke(statusColor.opacity(0.18), lineWidth: 1)
-        }
+        .harvestCard(.tinted(statusColor))
     }
 
     @ViewBuilder private var liveSpeedSection: some View {
@@ -3529,23 +3521,7 @@ private struct DashboardScrollableModule<Content: View>: View {
                 .frame(height: 1)
             }
         }
-        .padding(8)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
-                .stroke(
-                    LinearGradient(
-                        colors: [color.opacity(0.16), Color.primary.opacity(0.045), color.opacity(0.08)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.8
-                )
-        }
-        .shadow(color: color.opacity(0.04), radius: 6, x: 0, y: 2)
+        .harvestCard(.compact)
     }
 }
 
