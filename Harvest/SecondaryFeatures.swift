@@ -6019,7 +6019,8 @@ struct NewsView: View {
                 .padding(16)
             }
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .harvestAmbientBackground(primary: appState.accent.color, secondary: HarvestTheme.blue)
+        .scrollIndicators(.hidden)
         .harvestRefreshable { await load(forceRefresh: true) }
         .navigationTitle("资讯").navigationBarTitleDisplayMode(.inline)
         .toolbar {

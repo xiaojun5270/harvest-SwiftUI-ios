@@ -1666,7 +1666,8 @@ struct DashboardView: View {
             .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
             .padding(.vertical, HarvestDesignSystem.Spacing.sm)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .harvestAmbientBackground(primary: appState.accent.color, secondary: HarvestTheme.blue)
+        .scrollIndicators(.hidden)
         .harvestRefreshable { await model.load(appState, days: trendDays) }
         .onAppear { migrateDesignationOrderIfNeeded() }
         .task(id: "\(trendDays)-\(autoRefresh)-\(refreshInterval)") {
@@ -2044,15 +2045,22 @@ struct DashboardView: View {
 private struct DashboardSectionHeader: View {
     let title: String
     var subtitle: String? = nil
+    var icon: String? = nil
+    var color: Color = HarvestTheme.green
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.headline.weight(.bold))
-            if let subtitle {
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        HStack(spacing: 8) {
+            if let icon {
+                HarvestSolidSymbol(icon: icon, color: color, size: 22)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(HarvestDesignSystem.Typography.cardTitle)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
     }
@@ -2076,18 +2084,31 @@ private struct DashboardTrafficTrendView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             DashboardSectionHeader(
                 title: "流量趋势",
-                subtitle: selectedPoint.map { $0.date.formatted(date: .abbreviated, time: .omitted) } ?? "最近同步周期"
+                subtitle: selectedPoint.map { $0.date.formatted(date: .abbreviated, time: .omitted) } ?? "最近同步周期",
+                icon: "chart.xyaxis.line",
+                color: HarvestTheme.green
             )
             Chart {
                 ForEach(visiblePoints) { point in
+                    AreaMark(x: .value("时间", point.date), y: .value("上传", point.upload))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [HarvestTheme.green.opacity(0.24), HarvestTheme.green.opacity(0.01)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .interpolationMethod(.catmullRom)
                     LineMark(x: .value("时间", point.date), y: .value("上传", point.upload))
                         .foregroundStyle(HarvestTheme.green)
+                        .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
                         .interpolationMethod(.catmullRom)
                     LineMark(x: .value("时间", point.date), y: .value("下载", point.download))
                         .foregroundStyle(HarvestTheme.blue)
+                        .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
                         .interpolationMethod(.catmullRom)
                 }
                 if let selectedPoint {
@@ -2128,7 +2149,7 @@ private struct DashboardTrafficTrendView: View {
             .frame(height: height)
             .accessibilityLabel("最近 \(days) 天上传下载趋势，可拖动查看每日数据")
         }
-        .harvestCard(.compact)
+        .harvestCard(.standard)
     }
 }
 
@@ -2143,7 +2164,7 @@ private struct DashboardServerResourcesView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             header
             hostSummary
             ResourceRow(label: "CPU", value: model.snapshot.cpu, color: HarvestTheme.coral)
@@ -2154,7 +2175,7 @@ private struct DashboardServerResourcesView: View {
             cumulativeTransferSummary
             historyCharts
         }
-        .harvestCard(.compact)
+        .harvestCard(.standard)
     }
 
     private var header: some View {
@@ -2174,16 +2195,21 @@ private struct DashboardServerResourcesView: View {
                 }
             }
             Spacer(minLength: 0)
-            Button { model.toggleServerMonitoring(appState) } label: {
-                FlowingSymbolBadge(
-                    icon: model.serverMonitoring ? "pause.fill" : "play.fill",
-                    color: model.serverMonitoring ? HarvestTheme.amber : HarvestTheme.green,
-                    size: 26
-                )
-                .frame(width: 32, height: 32)
-                .contentShape(Circle())
+            Button {
+                HarvestHaptics.selection()
+                model.toggleServerMonitoring(appState)
+            } label: {
+                Image(systemName: model.serverMonitoring ? "pause.fill" : "play.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(model.serverMonitoring ? HarvestTheme.amber : HarvestTheme.green)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        (model.serverMonitoring ? HarvestTheme.amber : HarvestTheme.green).opacity(0.12),
+                        in: Circle()
+                    )
+                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HarvestPressStyle(pressedScale: 0.92, pressedOpacity: 0.78))
             .accessibilityLabel(model.serverMonitoring ? "暂停服务器资源监控" : "开始服务器资源监控")
         }
     }
@@ -2344,9 +2370,9 @@ private struct DashboardHeroView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .top, spacing: 9) {
-                FlowingSymbolBadge(icon: "chart.xyaxis.line", color: statusColor, size: 36)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                HarvestSolidSymbol(icon: "waveform.path.ecg", color: statusColor, size: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(greeting)
                         .font(.title3.weight(.bold))
@@ -2360,42 +2386,52 @@ private struct DashboardHeroView: View {
                 StatusPill(label: statusLabel, color: statusColor)
             }
 
-            HStack(alignment: .top, spacing: 0) {
+            HStack(spacing: 10) {
                 heroMetric(
                     label: "今日上传",
                     value: dashboardCompactBytes(snapshot.todayUploaded),
                     detail: nil,
+                    icon: "arrow.up.circle.fill",
                     color: HarvestTheme.green
                 )
-                Divider().frame(height: 38)
                 heroMetric(
                     label: "今日下载",
                     value: dashboardCompactBytes(snapshot.todayDownloaded),
                     detail: nil,
+                    icon: "arrow.down.circle.fill",
                     color: HarvestTheme.blue
                 )
             }
 
-            Divider()
-
             HStack(spacing: 0) {
                 compactStatus(label: "站点", value: "\(snapshot.siteCount)", color: HarvestTheme.coral)
+                Rectangle()
+                    .fill(HarvestDesignSystem.Palette.separator)
+                    .frame(width: HarvestDesignSystem.Layout.hairline, height: 26)
                 compactStatus(label: "下载中", value: "\(snapshot.leeching)", color: HarvestTheme.blue)
+                Rectangle()
+                    .fill(HarvestDesignSystem.Palette.separator)
+                    .frame(width: HarvestDesignSystem.Layout.hairline, height: 26)
                 compactStatus(label: "未读", value: "\(snapshot.unread)", color: HarvestTheme.amber)
             }
+            .padding(.vertical, 8)
+            .background(
+                HarvestDesignSystem.Palette.surfaceRaised,
+                in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+            )
 
             liveSpeedSection
         }
-        .harvestCard(.tinted(statusColor))
+        .harvestCard(.hero(statusColor))
     }
 
     @ViewBuilder private var liveSpeedSection: some View {
         VStack(alignment: .leading, spacing: HarvestDesignSystem.Spacing.xs) {
             HStack {
-                Label(formatSpeed(snapshot.downloadSpeed), systemImage: "arrow.down")
+                Label(formatSpeed(snapshot.downloadSpeed), systemImage: "arrow.down.circle.fill")
                     .foregroundStyle(HarvestTheme.blue)
                 Spacer(minLength: 8)
-                Label(formatSpeed(snapshot.uploadSpeed), systemImage: "arrow.up")
+                Label(formatSpeed(snapshot.uploadSpeed), systemImage: "arrow.up.circle.fill")
                     .foregroundStyle(HarvestTheme.green)
             }
             .font(.caption.weight(.semibold).monospacedDigit())
@@ -2408,7 +2444,7 @@ private struct DashboardHeroView: View {
                     )
                     .foregroundStyle(
                         LinearGradient(
-                            colors: [HarvestTheme.blue.opacity(0.34), HarvestTheme.blue.opacity(0.02)],
+                            colors: [HarvestTheme.blue.opacity(0.32), HarvestTheme.blue.opacity(0.02)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -2419,32 +2455,34 @@ private struct DashboardHeroView: View {
                         y: .value("下载", point.downloadSpeed)
                     )
                     .foregroundStyle(HarvestTheme.blue)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                     .interpolationMethod(.catmullRom)
                     LineMark(
                         x: .value("时间", point.date),
                         y: .value("上传", point.uploadSpeed)
                     )
                     .foregroundStyle(HarvestTheme.green)
+                    .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
                     .interpolationMethod(.catmullRom)
                 }
                 .chartXAxis(.hidden)
                 .chartYAxis(.hidden)
                 .chartLegend(.hidden)
-                .frame(height: 42)
+                .frame(height: 44)
                 .accessibilityLabel("实时上传下载速率趋势")
             } else {
                 HStack(spacing: HarvestDesignSystem.Spacing.xs) {
-                    Capsule().fill(DashboardProgressPalette.download.opacity(0.24))
-                    Capsule().fill(DashboardProgressPalette.upload.opacity(0.24))
+                    Capsule().fill(DashboardProgressPalette.download.opacity(0.28))
+                    Capsule().fill(DashboardProgressPalette.upload.opacity(0.28))
                 }
-                .frame(height: 3)
+                .frame(height: 3.5)
                 .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
         .background(
-            statusColor.opacity(0.045),
+            HarvestDesignSystem.Palette.surfaceRaised,
             in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
         )
     }
@@ -2452,7 +2490,8 @@ private struct DashboardHeroView: View {
     private func compactStatus(label: String, value: String, color: Color) -> some View {
         VStack(spacing: 2) {
             Text(value)
-                .font(.headline.weight(.bold).monospacedDigit())
+                .font(HarvestDesignSystem.Typography.metric)
+                .monospacedDigit()
                 .foregroundStyle(color)
             Text(label)
                 .font(.caption2.weight(.medium))
@@ -2461,13 +2500,19 @@ private struct DashboardHeroView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func heroMetric(label: String, value: String, detail: String?, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+    private func heroMetric(label: String, value: String, detail: String?, icon: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(color)
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
             Text(value)
-                .font(.title3.weight(.bold).monospacedDigit())
+                .font(HarvestDesignSystem.Typography.heroMetric)
+                .monospacedDigit()
                 .foregroundStyle(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
@@ -2479,7 +2524,12 @@ private struct DashboardHeroView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            color.opacity(0.085),
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+        )
     }
 }
 
@@ -2491,28 +2541,25 @@ private struct DashboardOverviewView: View {
     let onToggleAccountAge: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DashboardSectionHeader(title: "数据概览")
+        VStack(alignment: .leading, spacing: 11) {
+            DashboardSectionHeader(title: "数据概览", icon: "chart.pie.fill", color: HarvestTheme.blue)
 
-            HStack(spacing: 0) {
+            HStack(spacing: 10) {
                 overviewPrimaryMetric(
                     label: "总上传",
                     value: dashboardCompactBytes(snapshot.uploaded),
-                    icon: "arrow.up",
+                    icon: "arrow.up.circle.fill",
                     color: HarvestTheme.green
                 )
-                Divider().frame(height: 38)
                 overviewPrimaryMetric(
                     label: "总下载",
                     value: dashboardCompactBytes(snapshot.downloaded),
-                    icon: "arrow.down",
+                    icon: "arrow.down.circle.fill",
                     color: HarvestTheme.blue
                 )
             }
 
-            Divider()
-
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 DashboardStatLine(
                     label: "做种数",
                     value: "\(snapshot.seeding)",
@@ -2522,19 +2569,19 @@ private struct DashboardOverviewView: View {
                 DashboardStatLine(
                     label: "站点",
                     value: "\(snapshot.siteCount)",
-                    icon: "globe.americas",
+                    icon: "globe.americas.fill",
                     color: HarvestTheme.coral
                 )
                 DashboardStatLine(
                     label: "今日上传",
                     value: dashboardCompactBytes(snapshot.todayUploaded),
-                    icon: "arrow.up.right",
+                    icon: "arrow.up.right.circle.fill",
                     color: HarvestTheme.green
                 )
                 DashboardStatLine(
                     label: "今日下载",
                     value: dashboardCompactBytes(snapshot.todayDownloaded),
-                    icon: "arrow.down.right",
+                    icon: "arrow.down.right.circle.fill",
                     color: HarvestTheme.blue
                 )
                 DashboardStatLine(
@@ -2559,29 +2606,30 @@ private struct DashboardOverviewView: View {
                     DashboardStatLine(
                         label: "P龄",
                         value: accountAgeText,
-                        icon: "calendar",
+                        icon: "calendar.circle.fill",
                         color: HarvestTheme.green
                     )
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HarvestPressStyle(pressedScale: 0.97, pressedOpacity: 0.8))
                 .accessibilityLabel("P龄 \(accountAgeText)，\(accountAgeDetail)，点击切换显示方式")
             }
         }
-        .harvestCard(.compact)
+        .harvestCard(.standard)
     }
 
     private func overviewPrimaryMetric(label: String, value: String, detail: String? = nil, icon: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
-                Image(systemName: icon == "arrow.up" ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
-                    .font(.caption.weight(.semibold))
+                Image(systemName: icon)
+                    .font(.caption.weight(.bold))
                 Text(label)
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(color)
             Text(value)
-                .font(.title3.weight(.bold).monospacedDigit())
+                .font(HarvestDesignSystem.Typography.heroMetric)
+                .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.62)
             if let detail, !detail.isEmpty {
@@ -2592,7 +2640,12 @@ private struct DashboardOverviewView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 5)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            HarvestDesignSystem.Palette.surfaceRaised,
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+        )
     }
 
 }
@@ -2605,24 +2658,27 @@ private struct DashboardStatLine: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(color)
-                .frame(width: 24, height: 24)
+            HarvestSolidSymbol(icon: icon, color: color, size: 24)
             VStack(alignment: .leading, spacing: 1) {
                 Text(label)
-                    .font(.caption.weight(.semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Text(value)
-                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .font(HarvestDesignSystem.Typography.compactMetric)
+                    .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: 34)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
+        .background(
+            HarvestDesignSystem.Palette.surfaceRaised,
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+        )
         .accessibilityElement(children: .combine)
     }
 }
@@ -2672,36 +2728,39 @@ private struct DashboardUserInfoView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 9) {
-                FlowingSymbolBadge(icon: "person.crop.circle.fill", color: HarvestTheme.blue, size: 36)
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 10) {
+                HarvestSolidSymbol(icon: "person.crop.circle.fill", color: HarvestTheme.blue, size: 32)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
-                        Text("用户信息").font(.title3.weight(.bold))
+                        Text("用户信息").font(HarvestDesignSystem.Typography.cardTitle)
                         if expiringSoon {
                             Text("即将到期")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(HarvestTheme.amber)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .background(HarvestTheme.amber.opacity(0.12), in: Capsule())
+                                .background(HarvestTheme.amber.opacity(0.14), in: Capsule())
                         }
                     }
                     Text(username).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Button(role: .destructive) { confirmingLogout = true } label: {
-                    FlowingSymbolBadge(
-                        icon: "rectangle.portrait.and.arrow.right",
-                        color: HarvestTheme.coral,
-                        size: 30
-                    )
-                        .frame(width: 32, height: 32)
+                Button(role: .destructive) {
+                    HarvestHaptics.impact(.light)
+                    confirmingLogout = true
+                } label: {
+                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(HarvestTheme.coral)
+                        .frame(width: 36, height: 36)
+                        .background(HarvestTheme.coral.opacity(0.11), in: Circle())
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HarvestPressStyle(pressedScale: 0.92, pressedOpacity: 0.78))
                 .accessibilityLabel("退出登录")
             }
-            HStack(alignment: .top, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
                 DashboardUserMetricView(
                     icon: "person.fill",
                     label: "登录用户",
@@ -2718,7 +2777,7 @@ private struct DashboardUserInfoView: View {
                 )
             }
         }
-        .harvestCard(.compact)
+        .harvestCard(.standard)
         .confirmationDialog("确定退出当前账号？", isPresented: $confirmingLogout, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { onLogout() }
         }
@@ -2752,8 +2811,12 @@ private struct DashboardUserMetricView: View {
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .topLeading)
         }
-        .padding(8)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            HarvestDesignSystem.Palette.surfaceRaised,
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+        )
     }
 }
 
@@ -2793,32 +2856,49 @@ private struct DashboardDesignationView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                DashboardSectionHeader(title: "称号进度", subtitle: "\(siteCount) 个站点接入")
+                DashboardSectionHeader(title: "称号进度", subtitle: "\(siteCount) 个站点接入", icon: "medal.fill", color: HarvestTheme.coral)
                 Spacer()
-                FlowingSymbolBadge(icon: "medal.fill", color: HarvestTheme.coral, size: 34)
+                Text(current?.title ?? "无称号")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(HarvestTheme.coral)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(HarvestTheme.coral.opacity(0.12), in: Capsule())
             }
             HStack(alignment: .firstTextBaseline) {
-                Text(current?.title ?? "无称号")
-                    .font(.title3.weight(.bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                Spacer()
                 if let next {
                     Text("距 \(next.title) 还差 \(max(0, next.threshold - siteCount)) 站")
-                        .font(.caption)
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
                 } else {
-                    Text("已达到最高等级").font(.caption).foregroundStyle(HarvestTheme.green)
+                    Text("已达到最高等级")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HarvestTheme.green)
+                }
+                Spacer()
+                Text("\(Int((progress * 100).rounded()))%")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(HarvestTheme.coral)
+            }
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(HarvestDesignSystem.Palette.surfaceRaised)
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [HarvestTheme.amber, HarvestTheme.coral],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: max(6, proxy.size.width * progress))
                 }
             }
-            ProgressView(value: progress)
-                .tint(DashboardProgressPalette.count.opacity(0.78))
-                .frame(height: 3)
+            .frame(height: 6)
         }
-        .harvestCard(.compact)
+        .harvestCard(.standard)
     }
 }
 
@@ -2828,21 +2908,23 @@ private struct DashboardQuickActionsView: View {
     private let actions: [DashboardQuickAction] = [.refreshSites, .refreshDashboard, .signSites]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DashboardSectionHeader(title: "快捷操作")
+        VStack(alignment: .leading, spacing: 11) {
+            DashboardSectionHeader(title: "快捷操作", icon: "bolt.circle.fill", color: HarvestTheme.amber)
             HStack(alignment: .top, spacing: 8) {
                 ForEach(actions) { action in
                     Button {
                         HarvestHaptics.impact(.light)
                         onAction(action)
                     } label: {
-                        VStack(spacing: 5) {
-                            FlowingSymbolBadge(
-                                icon: action.icon,
-                                color: action.color,
-                                size: 34,
-                                showsProgress: running == action
-                            )
+                        VStack(spacing: 6) {
+                            if running == action {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(action.color)
+                                    .frame(width: 30, height: 30)
+                            } else {
+                                HarvestSolidSymbol(icon: action.icon, color: action.color, size: 30)
+                            }
                             Text(action.title)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.primary)
@@ -2851,18 +2933,29 @@ private struct DashboardQuickActionsView: View {
                             Text(action.subtitle)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.center)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         }
+                        .padding(.vertical, 11)
+                        .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity)
+                        .background(
+                            HarvestDesignSystem.Palette.surfaceRaised,
+                            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+                                .strokeBorder(HarvestDesignSystem.Palette.hairline.opacity(0.35), lineWidth: HarvestDesignSystem.Layout.hairline)
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HarvestPressStyle(pressedScale: 0.96, pressedOpacity: 0.78))
                     .disabled(running != nil)
                     .accessibilityLabel(action.title)
                 }
             }
         }
-        .harvestCard(.compact)
+        .harvestCard(.standard)
     }
 }
 
@@ -3038,16 +3131,12 @@ private struct DashboardIncrementRankingView: View {
     }
 
     private func incrementMetric(_ value: Double, icon: String, color: Color) -> some View {
-        HStack(spacing: 4) {
-            FlowingSymbolBadge(
-                icon: icon,
-                color: color,
-                size: 18,
-                showsFlowEffect: false
-            )
+        HStack(spacing: 3) {
+            Image(systemName: HarvestSolidSymbol.solidName(for: icon))
+                .font(.caption2.weight(.bold))
             Text(dashboardCompactBytes(value))
         }
-            .font(.caption2.weight(.medium).monospacedDigit())
+            .font(.caption2.weight(.semibold).monospacedDigit())
             .foregroundStyle(color)
             .lineLimit(1)
             .minimumScaleFactor(0.66)
@@ -3157,7 +3246,7 @@ private struct DashboardMonthlyMetricView: View {
             }
             .frame(height: CGFloat(DashboardMonthlyDefaults.chartHeight))
         }
-        .harvestCard(.compact)
+        .harvestCard(.standard)
     }
 }
 
@@ -3229,18 +3318,14 @@ private struct DistributionView: View {
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            HStack(spacing: 4) {
+                            HStack(spacing: 3) {
                                 if let icon = metric.icon {
-                                    FlowingSymbolBadge(
-                                        icon: icon,
-                                        color: metric.color,
-                                        size: 18,
-                                        showsFlowEffect: false
-                                    )
+                                    Image(systemName: HarvestSolidSymbol.solidName(for: icon))
+                                        .font(.caption2.weight(.bold))
                                 }
                                 Text(metric.format(item.value))
                             }
-                            .font(.caption.monospacedDigit())
+                            .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(metric.color)
                             .lineLimit(1)
                             .minimumScaleFactor(0.68)
@@ -3464,15 +3549,11 @@ private struct DashboardScrollableModule<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.subheadline.weight(.semibold))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(color)
-                    .frame(width: 22, height: 22)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                HarvestSolidSymbol(icon: icon, color: color, size: 24)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.subheadline.weight(.bold))
+                    Text(title).font(HarvestDesignSystem.Typography.cardTitle)
                     Text(subtitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -3483,9 +3564,9 @@ private struct DashboardScrollableModule<Content: View>: View {
                 Text("\(itemCount) 项")
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(color)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(color.opacity(0.10), in: Capsule())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(color.opacity(0.12), in: Capsule())
             }
 
             ScrollView(.vertical) {
@@ -3496,15 +3577,10 @@ private struct DashboardScrollableModule<Content: View>: View {
             .scrollIndicators(itemCount > DashboardListLayout.visibleRows ? .visible : .hidden)
             .scrollBounceBehavior(.basedOnSize)
             .overlay(alignment: .top) {
-                LinearGradient(
-                    colors: [.clear, color.opacity(0.28), .clear],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(height: 1)
+                HarvestHairline(opacity: 0.7)
             }
         }
-        .harvestCard(.compact)
+        .harvestCard(.standard)
     }
 }
 
@@ -4137,11 +4213,29 @@ struct ResourceRow: View {
 
     var body: some View {
         let safeValue = value.isFinite ? min(max(value, 0), 100) : 0
-        VStack(spacing: 4) {
-            HStack { Text(label).font(.subheadline.weight(.semibold)); Spacer(); Text("\(clampedInt(safeValue))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-            ProgressView(value: safeValue, total: 100)
-                .tint(color.opacity(0.74))
-                .frame(height: 3)
+        VStack(spacing: 5) {
+            HStack {
+                Text(label).font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(clampedInt(safeValue))%")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(color)
+            }
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(HarvestDesignSystem.Palette.surfaceRaised)
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [color.opacity(0.68), color],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: max(safeValue > 0 ? 4 : 0, proxy.size.width * safeValue / 100))
+                }
+            }
+            .frame(height: 6)
         }
     }
 }
@@ -4150,8 +4244,16 @@ struct StatusPill: View {
     let label: String
     let color: Color
     var body: some View {
-        HStack(spacing: 6) { Circle().fill(color).frame(width: 7, height: 7); Text(label).font(.caption.weight(.semibold)) }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(color.opacity(0.12), in: Capsule())
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(color)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(color.opacity(0.13), in: Capsule())
     }
 }

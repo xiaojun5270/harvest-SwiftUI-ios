@@ -2584,21 +2584,24 @@ private struct DownloaderFleetOverview: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                Text("传输中心")
-                    .font(.subheadline.weight(.semibold))
-                Text("\(onlineCount)/\(enabled.count) 在线")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                HarvestSolidSymbol(icon: "arrow.down.circle.fill", color: HarvestTheme.blue, size: 24)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("传输中心")
+                        .font(HarvestDesignSystem.Typography.cardTitle)
+                    Text("\(onlineCount)/\(enabled.count) 在线")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 8)
                 HStack(spacing: 8) {
-                    fleetSpeed("arrow.down", value: formatSpeed(downloadSpeed), color: HarvestTheme.blue)
-                    fleetSpeed("arrow.up", value: formatSpeed(uploadSpeed), color: HarvestTheme.green)
+                    fleetSpeed("arrow.down.circle.fill", value: formatSpeed(downloadSpeed), color: HarvestTheme.blue)
+                    fleetSpeed("arrow.up.circle.fill", value: formatSpeed(uploadSpeed), color: HarvestTheme.green)
                 }
             }
 
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 fleetMetric("在线", value: "\(onlineCount)", icon: "network", color: HarvestTheme.green)
                 fleetMetric("活跃", value: "\(activeCount)", icon: "bolt.fill", color: HarvestTheme.amber)
                 fleetMetric("任务", value: "\(totalCount)", icon: "square.stack.3d.up.fill", color: HarvestTheme.blue)
@@ -2611,7 +2614,13 @@ private struct DownloaderFleetOverview: View {
                         x: .value("时间", sample.date),
                         y: .value("下载", sample.download)
                     )
-                    .foregroundStyle(HarvestTheme.blue.opacity(0.10))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [HarvestTheme.blue.opacity(0.24), HarvestTheme.blue.opacity(0.01)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
                     .interpolationMethod(.catmullRom)
                     LineMark(
                         x: .value("时间", sample.date),
@@ -2634,11 +2643,17 @@ private struct DownloaderFleetOverview: View {
                 .chartXAxis(.hidden)
                 .chartYAxis(.hidden)
                 .chartLegend(.hidden)
-                .frame(height: 34)
+                .frame(height: 38)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    HarvestDesignSystem.Palette.surfaceRaised,
+                    in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+                )
                 .accessibilityLabel("下载器实时速度趋势")
             }
         }
-        .harvestCard(.compact)
+        .harvestCard(.hero(HarvestTheme.blue))
         .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
     }
 
@@ -2649,26 +2664,35 @@ private struct DownloaderFleetOverview: View {
         }
         .font(.caption2.weight(.semibold))
         .foregroundStyle(color)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.11), in: Capsule())
         .lineLimit(1)
         .minimumScaleFactor(0.65)
     }
 
     private func fleetMetric(_ label: String, value: String, icon: String, color: Color) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(color)
-            Text(value)
-                .font(.caption.weight(.bold).monospacedDigit())
+        VStack(spacing: 3) {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(color)
+                Text(value)
+                    .font(HarvestDesignSystem.Typography.compactMetric)
+                    .monospacedDigit()
+            }
             Text(label)
-                .font(.caption2)
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.78)
         }
-        .frame(maxWidth: .infinity, minHeight: 32, alignment: .center)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
         .padding(.horizontal, 4)
-        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
+        .background(
+            HarvestDesignSystem.Palette.surfaceRaised,
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+        )
     }
 }
 
@@ -2766,7 +2790,8 @@ struct DownloadsView: View {
                 }.padding(.vertical, 6)
             }
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .harvestAmbientBackground(primary: HarvestTheme.blue, secondary: appState.accent.color)
+        .scrollIndicators(.hidden)
         .harvestRefreshable { await model.load(appState) }
         .navigationTitle("下载")
         .navigationBarTitleDisplayMode(.inline)
@@ -3512,16 +3537,17 @@ struct DownloaderCard: View, Equatable {
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
         }
-        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(color.opacity(0.085), in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous))
     }
 
     private func compactMetric(_ label: String, value: String, color: Color) -> some View {
         VStack(spacing: 2) {
             Text(value)
-                .font(.caption.weight(.bold).monospacedDigit())
+                .font(HarvestDesignSystem.Typography.compactMetric)
+                .monospacedDigit()
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
@@ -3531,10 +3557,13 @@ struct DownloaderCard: View, Equatable {
                 .lineLimit(1)
                 .minimumScaleFactor(0.78)
         }
-        .frame(maxWidth: .infinity, minHeight: 34)
+        .frame(maxWidth: .infinity, minHeight: 40)
         .padding(.horizontal, 4)
-        .padding(.vertical, 3)
-        .background(color.opacity(0.07), in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
+        .padding(.vertical, 4)
+        .background(
+            HarvestDesignSystem.Palette.surfaceRaised,
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+        )
     }
 
     private func quickAction(_ label: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
@@ -3553,10 +3582,17 @@ struct DownloaderCard: View, Equatable {
                     .minimumScaleFactor(0.78)
             }
             .frame(maxWidth: .infinity, minHeight: 36)
-            .background(HarvestDesignSystem.Palette.subtleFill, in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
+            .background(
+                HarvestDesignSystem.Palette.surfaceRaised,
+                in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+                    .strokeBorder(HarvestDesignSystem.Palette.hairline.opacity(0.42), lineWidth: HarvestDesignSystem.Layout.hairline)
+            }
             .contentShape(RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HarvestPressStyle(pressedScale: 0.96, pressedOpacity: 0.78))
         .accessibilityLabel(label)
     }
 
@@ -3731,7 +3767,8 @@ struct TorrentListView: View {
         .listRowSpacing(0)
         .scrollDismissesKeyboard(.immediately)
         .scrollContentBackground(.hidden)
-        .background(HarvestDesignSystem.Palette.groupedBackground)
+        .scrollIndicators(.hidden)
+        .harvestAmbientBackground(primary: HarvestTheme.blue, secondary: appState.accent.color)
         .navigationTitle(initialDownloader.name)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $model.query, prompt: "搜索种子")
@@ -3907,9 +3944,10 @@ struct TorrentListView: View {
     }
 
     private func summaryMetric(_ label: String, value: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(value)
-                .font(.subheadline.weight(.bold).monospacedDigit())
+                .font(HarvestDesignSystem.Typography.compactMetric)
+                .monospacedDigit()
                 .foregroundStyle(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -3919,31 +3957,43 @@ struct TorrentListView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(
+            HarvestDesignSystem.Palette.surfaceRaised,
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+        )
     }
 
     private var torrentStatusStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(model.statusFilters, id: \.self) { status in
+                    let selected = model.filter == status
                     Button {
                         HarvestHaptics.selection()
                         model.filter = status
                     } label: {
                         Text(status)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(model.filter == status ? Color.white : Color.secondary)
+                            .foregroundStyle(selected ? Color.white : Color.secondary)
                             .padding(.horizontal, 12)
                             .frame(minHeight: 32)
                             .background(
-                                model.filter == status ? HarvestTheme.blue : HarvestDesignSystem.Palette.subtleFill,
+                                selected ? HarvestTheme.blue : HarvestDesignSystem.Palette.surface,
                                 in: Capsule()
                             )
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(
+                                        selected ? Color.clear : HarvestDesignSystem.Palette.hairline.opacity(0.6),
+                                        lineWidth: HarvestDesignSystem.Layout.hairline
+                                    )
+                            }
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HarvestPressStyle(pressedScale: 0.95, pressedOpacity: 0.78))
                 }
             }
         }
@@ -4248,9 +4298,9 @@ struct TorrentRow: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             torrentHeader
-            TorrentStateProgressBar(progress: safeProgress, colors: progressGradientColors, height: 5)
+            TorrentStateProgressBar(progress: safeProgress, colors: progressGradientColors, height: 6)
             transferSummary
             torrentFacts
         }
@@ -4440,9 +4490,9 @@ struct TorrentRow: View, Equatable {
     }
 
     private func torrentFact(_ label: String, value: String) -> some View {
-        VStack(spacing: 1) {
+        VStack(spacing: 2) {
             Text(value)
-                .font(.caption2.weight(.semibold).monospacedDigit())
+                .font(.caption.weight(.bold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Text(label)
@@ -4451,10 +4501,13 @@ struct TorrentRow: View, Equatable {
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
         }
-        .frame(maxWidth: .infinity, minHeight: 30)
-        .padding(.horizontal, 2)
-        .padding(.vertical, 2)
-        .background(HarvestDesignSystem.Palette.subtleFill, in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 36)
+        .padding(.horizontal, 3)
+        .padding(.vertical, 3)
+        .background(
+            HarvestDesignSystem.Palette.surfaceRaised,
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+        )
     }
 
     private func copyButton(_ title: String, value: String, icon: String) -> some View {

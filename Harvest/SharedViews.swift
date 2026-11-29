@@ -1477,27 +1477,29 @@ struct LoginView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+                HarvestAmbientBackdrop(primaryAccent: appState.accent.color, secondaryAccent: HarvestTheme.blue)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         VStack(alignment: .leading, spacing: 12) {
-                            BrandMark(size: 68)
+                            BrandMark(size: 72)
                             Text("Harvest")
                                 .font(.system(size: 36, weight: .bold, design: .rounded))
                             Text("把站点、下载和自动化任务收进一个工作台")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.top, 32)
+                        .padding(.top, 36)
 
                         VStack(spacing: 14) {
                             LabeledField(title: "服务器地址", icon: "server.rack", text: $server,
                                          prompt: "https://harvest.example.com", keyboard: .URL)
-                            LabeledField(title: "账号", icon: "person", text: $username, prompt: "管理员账号")
+                            LabeledField(title: "账号", icon: "person.fill", text: $username, prompt: "管理员账号")
                             SecureLabeledField(title: "密码", text: $password, visible: $showPassword)
                         }
+                        .harvestCard(.standard)
 
                         Button {
+                            HarvestHaptics.impact(.medium)
                             Task {
                                 guard !isCheckingServer else { return }
                                 isCheckingServer = true
@@ -1511,16 +1513,25 @@ struct LoginView: View {
                                 }
                             }
                         } label: {
-                            HStack {
+                            HStack(spacing: 8) {
                                 if appState.isBusy || isCheckingServer { ProgressView().tint(.white) }
                                 Text(appState.isBusy || isCheckingServer ? "连接中" : "连接 Harvest")
-                                    .fontWeight(.semibold)
+                                    .font(.body.weight(.semibold))
                             }
+                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 15)
+                            .frame(height: 50)
+                            .background(
+                                LinearGradient(
+                                    colors: [HarvestTheme.green, HarvestTheme.teal],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                ),
+                                in: Capsule()
+                            )
+                            .shadow(color: HarvestTheme.green.opacity(0.28), radius: 12, y: 5)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(HarvestTheme.green)
+                        .buttonStyle(HarvestPressStyle(pressedScale: 0.97, pressedOpacity: 0.85))
                         .disabled(appState.isBusy || isCheckingServer)
 
                         if !appState.loginHistory.isEmpty {
@@ -2373,16 +2384,22 @@ struct LabeledField: View {
         VStack(alignment: .leading, spacing: 7) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             HStack(spacing: 10) {
-                SymbolBadge(icon: icon, color: HarvestTheme.green, size: 30)
+                HarvestSolidSymbol(icon: icon, color: HarvestTheme.green, size: 22)
                 TextField(prompt, text: $text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(keyboard)
             }
             .padding(.horizontal, 13)
-            .padding(.vertical, 9)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.08)))
+            .padding(.vertical, 11)
+            .background(
+                HarvestDesignSystem.Palette.surfaceRaised,
+                in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+                    .strokeBorder(HarvestDesignSystem.Palette.hairline.opacity(0.6), lineWidth: HarvestDesignSystem.Layout.hairline)
+            )
         }
     }
 }
@@ -2396,19 +2413,25 @@ struct SecureLabeledField: View {
         VStack(alignment: .leading, spacing: 7) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             HStack(spacing: 10) {
-                SymbolBadge(icon: "key.fill", color: HarvestTheme.green, size: 30)
+                HarvestSolidSymbol(icon: "key.fill", color: HarvestTheme.green, size: 22)
                 Group { if visible { TextField("密码", text: $text) } else { SecureField("密码", text: $text) } }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button { visible.toggle() } label: { Image(systemName: visible ? "eye.slash" : "eye") }
+                Button { visible.toggle() } label: { Image(systemName: visible ? "eye.slash.fill" : "eye.fill") }
                     .foregroundStyle(.secondary)
                     .frame(width: 30, height: 30)
                     .accessibilityLabel(visible ? "隐藏密码" : "显示密码")
             }
             .padding(.horizontal, 13)
-            .padding(.vertical, 9)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.08)))
+            .padding(.vertical, 11)
+            .background(
+                HarvestDesignSystem.Palette.surfaceRaised,
+                in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+                    .strokeBorder(HarvestDesignSystem.Palette.hairline.opacity(0.6), lineWidth: HarvestDesignSystem.Layout.hairline)
+            )
         }
     }
 }
@@ -2437,19 +2460,7 @@ struct SymbolBadge: View {
     var size: CGFloat = 38
 
     var body: some View {
-        Image(systemName: icon)
-            .font(.system(size: size * 0.42, weight: .semibold))
-            .symbolRenderingMode(.monochrome)
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(
-                color,
-                in: RoundedRectangle(cornerRadius: min(12, size * 0.32), style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: min(12, size * 0.32), style: .continuous)
-                    .stroke(Color.white.opacity(0.18))
-            )
+        HarvestSolidSymbol(icon: icon, color: color, size: size)
     }
 }
 
@@ -2472,25 +2483,17 @@ struct FlowingSymbolBadge: View {
     var usesSolidFill = true
     var showsFlowEffect = false
 
-    private var cornerRadius: CGFloat { max(6, size * 0.24) }
-
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(usesSolidFill ? color : color.opacity(0.12))
-
+        Group {
             if showsProgress {
                 ProgressView()
-                    .tint(usesSolidFill ? .white : color)
+                    .tint(color)
                     .controlSize(size >= 40 ? .regular : .small)
+                    .frame(width: size, height: size)
             } else {
-                Image(systemName: icon)
-                    .font(.system(size: size * 0.44, weight: .semibold))
-                    .symbolRenderingMode(.monochrome)
-                    .foregroundStyle(usesSolidFill ? Color.white : color)
+                HarvestSolidSymbol(icon: icon, color: color, size: size)
             }
         }
-        .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 }

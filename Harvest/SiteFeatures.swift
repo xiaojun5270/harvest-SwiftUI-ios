@@ -1921,10 +1921,11 @@ struct SitesView: View {
                         }
                         .listStyle(.plain)
                         .listRowSpacing(0)
-                        .contentMargins(.vertical, 0, for: .scrollContent)
+                        .contentMargins(.vertical, 6, for: .scrollContent)
                         .scrollDismissesKeyboard(.immediately)
                         .scrollContentBackground(.hidden)
-                        .background(Color(uiColor: .systemGroupedBackground))
+                        .scrollIndicators(.hidden)
+                        .harvestAmbientBackground(primary: appState.accent.color, secondary: HarvestTheme.blue)
                         .environment(
                             \.harvestFlowEffectsPaused,
                             parentFlowEffectsPaused || model.isPullRefreshSettling
@@ -1936,6 +1937,7 @@ struct SitesView: View {
                 TelegramSitesSection()
             }
         }
+        .harvestAmbientBackground(primary: appState.accent.color, secondary: HarvestTheme.blue)
         .navigationTitle("站点")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -2191,12 +2193,12 @@ private struct SiteSearchFilterBar: View {
 
                 siteToolbar
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 5)
+            .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
         }
-        .background(Color(uiColor: .secondarySystemBackground))
-        .overlay(alignment: .bottom) { Divider() }
+        .background(.bar)
+        .overlay(alignment: .bottom) { HarvestHairline(opacity: 0.7) }
     }
 
     private var siteToolbar: some View {
@@ -2209,12 +2211,12 @@ private struct SiteSearchFilterBar: View {
         }
         .frame(height: 38)
         .background(
-            .regularMaterial,
+            HarvestDesignSystem.Palette.surface,
             in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
         )
         .overlay {
             RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
-                .stroke(Color.primary.opacity(0.09), lineWidth: HarvestDesignSystem.Layout.hairline)
+                .strokeBorder(HarvestDesignSystem.Palette.hairline.opacity(0.65), lineWidth: HarvestDesignSystem.Layout.hairline)
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -3859,7 +3861,7 @@ struct SiteRow: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 11) {
             header
             if !site.enabled {
                 warningStrip
@@ -3868,17 +3870,17 @@ struct SiteRow: View, Equatable {
                 VStack(alignment: .leading, spacing: 10) {
                     trafficSection
                     coreMetrics
-                    Divider().opacity(0.55)
+                    HarvestHairline(opacity: 0.65)
                     activityContent(relativeTo: referenceDate)
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HarvestPressStyle(pressedScale: 0.99, pressedOpacity: 0.85))
             .accessibilityLabel("查看\(privacyMaskedText(site.name, enabled: privacy))详情")
         }
-        .harvestCard(.compact)
+        .harvestCard(site.enabled ? .compact : .warning(HarvestTheme.coral))
         .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
-        .padding(.vertical, 4)
+        .padding(.vertical, 5)
         .contentShape(RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.large, style: .continuous))
         .allowsHitTesting(!isRefreshing)
         .accessibilityElement(children: .contain)
@@ -4046,20 +4048,17 @@ struct SiteRow: View, Equatable {
     @ViewBuilder private var trafficSection: some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(spacing: 0) {
+                VStack(spacing: 8) {
                     uploadMetric
-                    Divider()
                     downloadMetric
                 }
             } else {
-                HStack(spacing: 0) {
+                HStack(spacing: 8) {
                     uploadMetric
-                    Divider().frame(height: 60)
                     downloadMetric
                 }
             }
         }
-        .background(HarvestDesignSystem.Palette.subtleFill, in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous))
     }
 
     private var uploadMetric: some View {
@@ -4083,7 +4082,7 @@ struct SiteRow: View, Equatable {
     }
 
     private var coreMetrics: some View {
-        LazyVGrid(columns: metricColumns, spacing: 8) {
+        LazyVGrid(columns: metricColumns, spacing: 6) {
             SiteCardMetric(icon: "leaf.fill", label: "做种", value: "\(site.seeding)", color: HarvestDesignSystem.Palette.siteActivity)
             SiteCardMetric(icon: "arrow.down.circle.fill", label: "下载中", value: "\(site.leeching)", color: HarvestDesignSystem.Palette.siteTransfer)
             SiteCardMetric(icon: "bolt.fill", label: "魔力", value: wanMetricText(site.magic), color: HarvestDesignSystem.Palette.siteValue)
@@ -4093,7 +4092,6 @@ struct SiteRow: View, Equatable {
             SiteCardMetric(icon: "paperplane.fill", label: "发种", value: "\(site.published)", color: HarvestDesignSystem.Palette.siteActivity)
             SiteCardMetric(icon: "externaldrive.fill", label: "做种量", value: formatBytes(site.seedVolume), color: HarvestDesignSystem.Palette.siteTransfer)
         }
-        .padding(.horizontal, 2)
     }
 
     @ViewBuilder
@@ -4269,16 +4267,18 @@ private struct SiteInlineStatus: View {
     let status: SiteStatusDescriptor
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 3) {
             Image(systemName: status.icon)
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 15, height: 17, alignment: .center)
+                .font(.caption2.weight(.bold))
             Text(status.label)
                 .font(.caption2.weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
         .foregroundStyle(status.color)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(status.color.opacity(0.11), in: Capsule())
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -4307,9 +4307,9 @@ private struct SiteHeaderCompactMetric: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
-        .padding(.horizontal, 5)
-        .padding(.vertical, 2)
-        .background(color.opacity(0.11), in: Capsule())
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.12), in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label) \(value)")
     }
@@ -4322,12 +4322,12 @@ private struct SiteMetricIcon: View {
     var prominent = false
 
     var body: some View {
-        Image(systemName: icon)
-            .font(.system(size: max(12, size * (prominent ? 0.78 : 0.62)), weight: .semibold))
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(color)
-            .frame(width: prominent ? size : max(16, size * 0.78), height: prominent ? size : max(16, size * 0.78), alignment: .center)
-            .accessibilityHidden(true)
+        HarvestSolidSymbol(
+            icon: icon,
+            color: color,
+            size: prominent ? size : max(16, size * 0.78),
+            weight: prominent ? .bold : .semibold
+        )
     }
 }
 
@@ -4339,26 +4339,34 @@ private struct SiteTrafficMetric: View {
     let color: Color
 
     var body: some View {
-        HStack(spacing: 8) {
-            SiteMetricIcon(icon: icon, color: color, size: 32, prominent: true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(value)
-                    .font(.headline.monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.62)
-                Text(delta)
-                    .font(.caption2.monospacedDigit())
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.bold))
                     .foregroundStyle(color)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
+                Text(label)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(value)
+                .font(HarvestDesignSystem.Typography.metric)
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+            Text(delta)
+                .font(.caption2.weight(.medium).monospacedDigit())
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
         }
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+        .background(
+            color.opacity(0.08),
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
+        )
         .accessibilityElement(children: .combine)
     }
 }
@@ -4372,23 +4380,29 @@ private struct SiteCardMetric: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
-                SiteMetricIcon(icon: icon, color: color, size: 24)
+                SiteMetricIcon(icon: icon, color: color, size: 18)
                 Text(label)
-                    .font(.caption2)
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(value)
-                .font(.caption.weight(.bold))
+                .font(HarvestDesignSystem.Typography.compactMetric)
                 .monospacedDigit()
+                .foregroundStyle(.primary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.52)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .minimumScaleFactor(0.55)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, minHeight: 45)
-        .padding(.horizontal, 2)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+        .background(
+            HarvestDesignSystem.Palette.surfaceRaised,
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+        )
         .accessibilityLabel("\(label) \(value)")
     }
 }
@@ -4441,10 +4455,10 @@ private struct SiteListSummaryBar: View {
             summaryContent(showActive: true)
             summaryContent(showActive: false)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .background(Color(uiColor: .secondarySystemBackground))
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .bottom) { HarvestHairline(opacity: 0.7) }
     }
 
     private func summaryContent(showActive: Bool) -> some View {
@@ -4492,15 +4506,24 @@ private struct SiteListSummaryBar: View {
         color: Color,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Label("\(label) \(value)", systemImage: icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .padding(.vertical, 5)
-                .contentShape(Rectangle())
+        Button {
+            HarvestHaptics.selection()
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.caption2.weight(.bold))
+                Text("\(label) \(value)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+            }
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(color.opacity(0.11), in: Capsule())
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HarvestPressStyle(pressedScale: 0.95, pressedOpacity: 0.78))
         .accessibilityLabel("筛选\(label)站点，共 \(value)")
     }
 }

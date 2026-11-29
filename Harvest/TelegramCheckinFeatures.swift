@@ -1782,10 +1782,11 @@ struct TelegramBotsPanel: View {
                 }
                 .listStyle(.plain)
                 .listRowSpacing(0)
-                .contentMargins(.vertical, 3, for: .scrollContent)
+                .contentMargins(.vertical, 6, for: .scrollContent)
                 .scrollDismissesKeyboard(.immediately)
                 .scrollContentBackground(.hidden)
-                .background(Color(uiColor: .systemGroupedBackground))
+                .scrollIndicators(.hidden)
+                .harvestAmbientBackground(primary: HarvestTheme.blue, secondary: appState.accent.color)
                 .harvestRefreshable { await controller.refreshConfiguredBots() }
             }
         }
@@ -1845,10 +1846,10 @@ struct TelegramBotsPanel: View {
             Spacer(minLength: 4)
             tgActionToolbar
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .bottom) { HarvestHairline(opacity: 0.7) }
     }
 
     private var tgActionToolbar: some View {
@@ -1898,12 +1899,12 @@ struct TelegramBotsPanel: View {
         }
         .frame(height: 40)
         .background(
-            .regularMaterial,
+            HarvestDesignSystem.Palette.surface,
             in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
         )
         .overlay {
             RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
-                .stroke(Color.primary.opacity(0.09), lineWidth: HarvestDesignSystem.Layout.hairline)
+                .strokeBorder(HarvestDesignSystem.Palette.hairline.opacity(0.65), lineWidth: HarvestDesignSystem.Layout.hairline)
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -2256,16 +2257,19 @@ private struct TelegramBotCard: View {
                 color: statistics.successes > 0 ? HarvestTheme.green : Color.secondary
             )
         }
-        .padding(.vertical, 5)
-        .overlay(alignment: .top) { Divider().opacity(0.65) }
-        .overlay(alignment: .bottom) { Divider().opacity(0.65) }
+        .padding(.vertical, 8)
+        .background(
+            HarvestDesignSystem.Palette.surfaceRaised,
+            in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+        )
         .accessibilityElement(children: .combine)
     }
 
     private func botMetric(_ label: String, value: String, color: Color) -> some View {
         VStack(spacing: 2) {
             Text(value)
-                .font(.caption.weight(.semibold).monospacedDigit())
+                .font(HarvestDesignSystem.Typography.compactMetric)
+                .monospacedDigit()
                 .foregroundStyle(color)
             Text(label)
                 .font(.caption2)
