@@ -1944,49 +1944,8 @@ struct MainShellView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar((selectedTab == 1 || selectedTab == 5) ? .hidden : .visible, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    BrandMark(size: 38)
-                        .scaleEffect(1.16)
-                        .frame(width: 38, height: 38)
-                        .clipShape(Circle())
-                        .contentShape(Circle())
-                        .accessibilityHidden(true)
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    CurrentScreenShareButton()
-                        .environmentObject(appState)
-                    if availableAppUpdate != nil {
-                        Button {
-                            showingAppUpdate = true
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(HarvestTheme.coral)
-                        }
-                        .accessibilityLabel("发现 APP 新版本")
-                    }
-                    Button { showingNotices = true } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: appState.unreadNoticeCount > 0 ? "bell.fill" : "bell")
-                                .symbolRenderingMode(.hierarchical)
-                                .frame(width: 26, height: 26)
-                            if appState.unreadNoticeCount > 0 {
-                                Text(appState.unreadNoticeCount > 99 ? "99+" : "\(appState.unreadNoticeCount)")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, appState.unreadNoticeCount > 9 ? 4 : 3)
-                                    .frame(minWidth: 15, minHeight: 15)
-                                    .background(HarvestTheme.coral, in: Capsule())
-                                    .offset(x: 7, y: -5)
-                            }
-                        }
-                        .frame(width: 34, height: 30)
-                    }
-                        .accessibilityLabel("消息")
-                    Button { showingSettings = true } label: {
-                        Image(systemName: "gearshape.fill").symbolRenderingMode(.hierarchical)
-                    }
-                        .accessibilityLabel("设置")
+                if selectedTab != 1 && selectedTab != 5 {
+                    shellToolbar
                 }
             }
         }
@@ -2078,6 +2037,63 @@ struct MainShellView: View {
         }
     }
 
+    @ToolbarContentBuilder
+    private var shellToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            BrandMark(size: 38)
+                .scaleEffect(1.16)
+                .frame(width: 38, height: 38)
+                .clipShape(Circle())
+                .contentShape(Circle())
+                .accessibilityHidden(true)
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            CurrentScreenShareButton()
+                .environmentObject(appState)
+            if availableAppUpdate != nil {
+                Button {
+                    showingAppUpdate = true
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(HarvestTheme.coral)
+                }
+                .accessibilityLabel("发现 APP 新版本")
+            }
+            Button { showingNotices = true } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: appState.unreadNoticeCount > 0 ? "bell.fill" : "bell")
+                        .symbolRenderingMode(.hierarchical)
+                        .frame(width: 26, height: 26)
+                    if appState.unreadNoticeCount > 0 {
+                        Text(appState.unreadNoticeCount > 99 ? "99+" : "\(appState.unreadNoticeCount)")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, appState.unreadNoticeCount > 9 ? 4 : 3)
+                            .frame(minWidth: 15, minHeight: 15)
+                            .background(HarvestTheme.coral, in: Capsule())
+                            .offset(x: 7, y: -5)
+                    }
+                }
+                .frame(width: 34, height: 30)
+            }
+            .accessibilityLabel("消息")
+            Button { showingSettings = true } label: {
+                Image(systemName: "gearshape.fill").symbolRenderingMode(.hierarchical)
+            }
+            .accessibilityLabel("设置")
+        }
+    }
+
+    private var sitesTabContent: some View {
+        SitesView(
+            showsAppUpdate: availableAppUpdate != nil,
+            openAppUpdate: { showingAppUpdate = true },
+            openNotices: { showingNotices = true },
+            openSettings: { showingSettings = true }
+        )
+    }
+
     @available(iOS 18.0, *)
     private var modernTabView: some View {
         TabView(selection: $selectedTab) {
@@ -2088,7 +2104,7 @@ struct MainShellView: View {
             }
             if showsAdminTabs {
                 Tab("站点", systemImage: "globe.asia.australia.fill", value: 1) {
-                    SitesView()
+                    sitesTabContent
                 }
                 Tab("仪表盘", systemImage: "chart.bar.xaxis", value: 2) {
                     DashboardView()
@@ -2112,7 +2128,7 @@ struct MainShellView: View {
                     .tag(0)
             }
             if showsAdminTabs {
-                SitesView()
+                sitesTabContent
                     .tabItem { Label("站点", systemImage: "globe.asia.australia.fill") }
                     .tag(1)
                 DashboardView()

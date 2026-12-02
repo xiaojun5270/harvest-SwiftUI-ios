@@ -34,6 +34,8 @@
 		10000000000000000000001A /* AIProviderCredentialPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001C /* AIProviderCredentialPolicy.swift */; };
 		10000000000000000000001B /* TelegramCheckinSchedulePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001D /* TelegramCheckinSchedulePolicy.swift */; };
 		10000000000000000000001C /* ForegroundRecoveryState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001E /* ForegroundRecoveryState.swift */; };
+		10000000000000000000001D /* TrackerDomainReplacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001F /* TrackerDomainReplacement.swift */; };
+		10000000000000000000001E /* TrackerDomainReplaceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000020 /* TrackerDomainReplaceSheet.swift */; };
 		10000000000000000000000E /* TDLibKit in Frameworks */ = {isa = PBXBuildFile; productRef = E20000000000000000000002 /* TDLibKit */; };
 		B00000000000000000000001 /* SafariWebExtensionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* SafariWebExtensionHandler.swift */; };
 		B00000000000000000000002 /* manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* manifest.json */; };
@@ -121,6 +123,8 @@
 		20000000000000000000001C /* AIProviderCredentialPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIProviderCredentialPolicy.swift; sourceTree = "<group>"; };
 		20000000000000000000001D /* TelegramCheckinSchedulePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramCheckinSchedulePolicy.swift; sourceTree = "<group>"; };
 		20000000000000000000001E /* ForegroundRecoveryState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForegroundRecoveryState.swift; sourceTree = "<group>"; };
+		20000000000000000000001F /* TrackerDomainReplacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackerDomainReplacement.swift; sourceTree = "<group>"; };
+		200000000000000000000020 /* TrackerDomainReplaceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackerDomainReplaceSheet.swift; sourceTree = "<group>"; };
 		B10000000000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B10000000000000000000002 /* SafariWebExtensionHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariWebExtensionHandler.swift; sourceTree = "<group>"; };
 		B10000000000000000000003 /* manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = manifest.json; sourceTree = "<group>"; };
@@ -211,6 +215,8 @@
 				20000000000000000000001C /* AIProviderCredentialPolicy.swift */,
 				20000000000000000000001D /* TelegramCheckinSchedulePolicy.swift */,
 				20000000000000000000001E /* ForegroundRecoveryState.swift */,
+				20000000000000000000001F /* TrackerDomainReplacement.swift */,
+				200000000000000000000020 /* TrackerDomainReplaceSheet.swift */,
 				200000000000000000000007 /* Assets.xcassets */,
 				200000000000000000000008 /* Info.plist */,
 				20000000000000000000000D /* PrivacyInfo.xcprivacy */,
@@ -457,6 +463,8 @@
 				10000000000000000000001A /* AIProviderCredentialPolicy.swift in Sources */,
 				10000000000000000000001B /* TelegramCheckinSchedulePolicy.swift in Sources */,
 				10000000000000000000001C /* ForegroundRecoveryState.swift in Sources */,
+				10000000000000000000001D /* TrackerDomainReplacement.swift in Sources */,
+				10000000000000000000001E /* TrackerDomainReplaceSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -547,7 +555,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 302;
+				CURRENT_PROJECT_VERSION = 303;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -555,7 +563,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Harvest;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				MARKETING_VERSION = 2026.1101.01;
+				MARKETING_VERSION = 2026.1202.01;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ptools.harvest;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -574,7 +582,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 302;
+				CURRENT_PROJECT_VERSION = 303;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -582,7 +590,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Harvest;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				MARKETING_VERSION = 2026.1101.01;
+				MARKETING_VERSION = 2026.1202.01;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ptools.harvest;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -600,13 +608,13 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 302;
+				CURRENT_PROJECT_VERSION = 303;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HarvestSafariExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../../Frameworks");
-				MARKETING_VERSION = 2026.1101.01;
+				MARKETING_VERSION = 2026.1202.01;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ptools.harvest.SafariExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -624,13 +632,13 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 302;
+				CURRENT_PROJECT_VERSION = 303;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HarvestSafariExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../../Frameworks");
-				MARKETING_VERSION = 2026.1101.01;
+				MARKETING_VERSION = 2026.1202.01;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ptools.harvest.SafariExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -648,13 +656,13 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 302;
+				CURRENT_PROJECT_VERSION = 303;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = CookieCloudSafariExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../../Frameworks");
-				MARKETING_VERSION = 2026.1101.01;
+				MARKETING_VERSION = 2026.1202.01;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ptools.harvest.CookieCloudSafariExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -672,13 +680,13 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 302;
+				CURRENT_PROJECT_VERSION = 303;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = CookieCloudSafariExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../../Frameworks");
-				MARKETING_VERSION = 2026.1101.01;
+				MARKETING_VERSION = 2026.1202.01;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ptools.harvest.CookieCloudSafariExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

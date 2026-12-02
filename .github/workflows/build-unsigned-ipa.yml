@@ -63,6 +63,15 @@ jobs:
             -o "$RUNNER_TEMP/harvest-foreground-recovery-checks"
           "$RUNNER_TEMP/harvest-foreground-recovery-checks"
 
+      - name: Check Tracker replacement scope
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library \
+            Harvest/TrackerDomainReplacement.swift \
+            Tests/TrackerDomainReplacementChecks.swift \
+            -o "$RUNNER_TEMP/harvest-tracker-replacement-checks"
+          "$RUNNER_TEMP/harvest-tracker-replacement-checks"
+
       - name: Build unsigned app
         env:
           DERIVED_DATA: ${{ runner.temp }}/HarvestDerivedData

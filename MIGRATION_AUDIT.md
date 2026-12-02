@@ -1,6 +1,6 @@
 # iOS Native Migration Audit
 
-Audit date: 2026-11-01
+Audit date: 2026-12-02
 
 Reference: the Flutter implementation in the parent repository and its active
 UI/service call sites.
@@ -18,6 +18,13 @@ routes, inactive feature constants, or alternate trailing-slash forms.
 The confirmed gaps found in the latest comparison have been implemented below.
 An authoritative 1:1 result still requires an Xcode 26 build, API integration
 pass, and device testing against a reachable Harvest server.
+
+## 2026-12-02 原生同步
+
+- 对比 Flutter `52f9f7c4` → `c90ac389` 的 9 个提交。
+- 下载页与种子列表已接入 `PUT /api/option/downloaders/trackers/replace-domain`，支持多下载器或锁定当前下载器。提交携带明确的 `downloader_ids`，取消全选会禁用提交。确认后显示异步任务回执。
+- Flutter 侧边栏的授权信息折叠、日期显示与服务器地址复制，落在 iOS 的设置页账号区。
+- App 和两个 Safari 扩展均为 `2026.1202.01+303`。Flutter SDK、依赖锁文件、Impeller 和 macOS 安装脚本属于 Flutter 构建链路。
 
 ## 2026-11-01 原生同步
 

@@ -627,20 +627,6 @@ private func dashboardTrendPoints(_ root: [String: Any]) -> [TrendPoint] {
     }
 }
 
-private func dashboardAuthorizationValue(_ value: Any, keys: [String]) -> Any? {
-    if let dictionary = value as? [String: Any] {
-        for key in keys where dictionary[key] != nil { return dictionary[key] }
-        for nested in dictionary.values {
-            if let match = dashboardAuthorizationValue(nested, keys: keys) { return match }
-        }
-    } else if let values = value as? [Any] {
-        for nested in values {
-            if let match = dashboardAuthorizationValue(nested, keys: keys) { return match }
-        }
-    }
-    return nil
-}
-
 private func dashboardAuthorizationBool(_ value: Any?) -> Bool? {
     if let value = value as? Bool { return value }
     if let value = value as? NSNumber { return value.boolValue }
@@ -652,32 +638,17 @@ private func dashboardAuthorizationBool(_ value: Any?) -> Bool? {
     }
 }
 
-private func dashboardAuthorizationDate(_ value: Any?) -> Date? {
-    if let value = value as? Date { return value }
-    if let value = value as? NSNumber {
-        let timestamp = value.doubleValue
-        guard timestamp.isFinite, timestamp > 0 else { return nil }
-        return Date(timeIntervalSince1970: timestamp > 100_000_000_000 ? timestamp / 1_000 : timestamp)
-    }
-    guard let text = value as? String else { return nil }
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let timestamp = Double(trimmed), timestamp.isFinite, timestamp > 0 {
-        return Date(timeIntervalSince1970: timestamp > 100_000_000_000 ? timestamp / 1_000 : timestamp)
-    }
-    return parseDate(trimmed)
-}
-
 private func dashboardAuthorizationHealthy(_ info: [String: Any]) -> Bool {
-    let value = dashboardAuthorizationValue(info, keys: ["active", "is_active"])
+    let value = authorizationInfoValue(info, keys: ["active", "is_active"])
     return dashboardAuthorizationBool(value) ?? true
 }
 
 private func dashboardAuthorizationExpiringSoon(_ info: [String: Any]) -> Bool {
-    let value = dashboardAuthorizationValue(
+    let value = authorizationInfoValue(
         info,
         keys: ["time_expire", "time expire", "timeExpire", "expire", "expire_time", "expired_at", "expires_at"]
     )
-    guard let date = dashboardAuthorizationDate(value) else { return false }
+    guard let date = authorizationInfoDate(value) else { return false }
     let remaining = date.timeIntervalSinceNow
     return remaining >= 0 && remaining < 15 * 24 * 60 * 60
 }
@@ -733,7 +704,7 @@ private func dashboardAuthorizationSummary(_ info: [String: Any], privacy: Bool)
     ]
     let values = fields.compactMap { label, keys -> String? in
         let text = dashboardAuthorizationText(
-            dashboardAuthorizationValue(info, keys: keys),
+            authorizationInfoValue(info, keys: keys),
             privacy: privacy,
             key: keys.first ?? ""
         )

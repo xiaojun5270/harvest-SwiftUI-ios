@@ -162,7 +162,7 @@ struct DownloaderItem: Identifiable {
     }
 }
 
-private func downloaderIsTransmission(_ category: String) -> Bool {
+func downloaderIsTransmission(_ category: String) -> Bool {
     let value = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     return value == "tr" || value.contains("transmission")
 }
@@ -2697,6 +2697,7 @@ struct DownloadsView: View {
     @State private var deletingDownloader: DownloaderItem?
     @State private var repeatingDownloader: DownloaderItem?
     @State private var showRefreshSettings = false
+    @State private var showTrackerDomainReplacement = false
 
     var body: some View {
         ScrollView {
@@ -2778,6 +2779,9 @@ struct DownloadsView: View {
                 Menu {
                     Button { showRefreshSettings = true } label: { Label("刷新设置", systemImage: "gearshape") }
                     Button { showAddDownloader = true } label: { Label("添加下载器", systemImage: "externaldrive.badge.plus") }
+                    Button { showTrackerDomainReplacement = true } label: {
+                        Label("批量替换 Tracker 域名", systemImage: "arrow.left.arrow.right")
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("下载器操作")
             }
@@ -2872,6 +2876,11 @@ struct DownloadsView: View {
                 interval: $refreshInterval,
                 duration: $refreshDuration
             )
+        }
+        .sheet(isPresented: $showTrackerDomainReplacement) {
+            TrackerDomainReplaceSheet(downloaders: model.downloaders)
+                .environmentObject(appState)
+                .presentationDetents([.large])
         }
         .confirmationDialog(
             "确定删除下载器「\(deletingDownloader?.name ?? "")」？",
@@ -3585,6 +3594,7 @@ struct TorrentListView: View {
     @State private var advancedTorrents: [TorrentItem] = []
     @State private var showAdvancedActions = false
     @State private var showFilters = false
+    @State private var showTrackerDomainReplacement = false
     @State private var showAddTorrent = false
     @State private var exportedTorrent: ExportedTorrentFile?
 
@@ -3681,6 +3691,9 @@ struct TorrentListView: View {
                     .accessibilityLabel("刷新种子列表")
                     Menu {
                         Button { showAddTorrent = true } label: { Label("添加种子", systemImage: "link.badge.plus") }
+                        Button { showTrackerDomainReplacement = true } label: {
+                            Label("批量替换 Tracker 域名", systemImage: "arrow.left.arrow.right")
+                        }
                         Button { model.toggleRefreshPause(appState) } label: {
                             Label(model.refreshPaused ? "恢复实时刷新" : "暂停实时刷新", systemImage: model.refreshPaused ? "play.fill" : "pause.fill")
                         }
@@ -3754,6 +3767,11 @@ struct TorrentListView: View {
         }
         .sheet(isPresented: $showFilters) {
             TorrentFilterSheet(model: model, lockedDownloaderID: initialDownloader.id)
+        }
+        .sheet(isPresented: $showTrackerDomainReplacement) {
+            TrackerDomainReplaceSheet(downloaders: [initialDownloader], fixedDownloader: true)
+                .environmentObject(appState)
+                .presentationDetents([.large])
         }
         .sheet(isPresented: $showAddTorrent) {
             AddTorrentSheet(

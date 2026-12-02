@@ -781,6 +781,7 @@ enum APIPath {
     static let downloaderTags = "/api/option/downloaders/tags/"
     static let downloaderCategories = "/api/option/downloaders/category/"
     static let downloaderReplaceTrackers = "/api/option/downloaders/trackers/replace/"
+    static let downloaderReplaceTrackerDomain = "/api/option/downloaders/trackers/replace-domain"
     static let downloaderRepeat = "/api/option/repeat"
     static let downloaderPaths = "/api/option/paths"
     static let pushTorrent = "/api/option/push_torrent"
@@ -2756,4 +2757,46 @@ func parseDate(_ value: String?) -> Date? {
         if let date = formatter.date(from: value) { return date }
     }
     return nil
+}
+
+func authorizationInfoValue(_ value: Any, keys: [String]) -> Any? {
+    func normalizedKey(_ key: String) -> String {
+        String(key.lowercased().filter { $0 != "_" && $0 != "-" && !$0.isWhitespace })
+    }
+
+    let normalizedKeys = Set(keys.map(normalizedKey))
+    func lookup(_ node: Any) -> Any? {
+        if let dictionary = node as? [String: Any] {
+            for key in keys {
+                if let match = dictionary[key], !(match is NSNull) { return match }
+            }
+            for (key, match) in dictionary where normalizedKeys.contains(normalizedKey(key)) {
+                if !(match is NSNull) { return match }
+            }
+            for nested in dictionary.values {
+                if let match = lookup(nested) { return match }
+            }
+        } else if let values = node as? [Any] {
+            for nested in values {
+                if let match = lookup(nested) { return match }
+            }
+        }
+        return nil
+    }
+    return lookup(value)
+}
+
+func authorizationInfoDate(_ value: Any?) -> Date? {
+    if let value = value as? Date { return value }
+    let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let timestamp = (value as? NSNumber)?.doubleValue ?? text.flatMap { Double($0) }
+    if let timestamp {
+        guard timestamp.isFinite, timestamp > 0 else { return nil }
+        return Date(timeIntervalSince1970: timestamp > 100_000_000_000 ? timestamp / 1_000 : timestamp)
+    }
+    if let date = parseDate(text) { return date }
+    guard let text else { return nil }
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter.date(from: text)
 }

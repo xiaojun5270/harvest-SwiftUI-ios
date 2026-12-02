@@ -943,6 +943,10 @@ struct SettingsView: View {
     @State private var showingInvite = false
     @State private var selectedBrandMarkItem: PhotosPickerItem?
     @State private var brandMarkStatus = ""
+    @State private var showAccountAuthorization = true
+    @State private var accountAuthorizationEmail: String?
+    @State private var accountAuthorizationDate: String?
+    @State private var didCopyServer = false
     @State private var navigationPath = NavigationPath()
     private let compactColumns = [
         GridItem(.flexible(), spacing: 8),
@@ -954,6 +958,7 @@ struct SettingsView: View {
             List {
                 Section {
                     profileAndBrandRow
+                    if showAccountAuthorization { accountAuthorizationRows }
                     if !brandMarkStatus.isEmpty {
                         Text(brandMarkStatus)
                             .font(.caption)
@@ -1023,6 +1028,7 @@ struct SettingsView: View {
                 settingsDestination(route)
             }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task(id: appState.sessionGeneration) { await loadAccountAuthorization() }
             .sheet(isPresented: $showingInvite) {
                 InviteSheet(notify: true) { }
                     .environmentObject(appState)
@@ -1038,17 +1044,44 @@ struct SettingsView: View {
 
     private var profileAndBrandRow: some View {
         HStack(spacing: 10) {
-            BrandMark(size: 42)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(privacyMaskedText(appState.profile?.username ?? "Harvest 用户", enabled: appState.privacyMode))
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(appState.profile?.email.isEmpty == false
-                    ? privacyMaskedText(appState.profile!.email, enabled: appState.privacyMode)
-                    : appState.baseURL)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            Button {
+                showAccountAuthorization.toggle()
+            } label: {
+                BrandMark(size: 42)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showAccountAuthorization ? "收起授权信息" : "展开授权信息")
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    showAccountAuthorization.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(privacyMaskedText(appState.profile?.username ?? "Harvest 用户", enabled: appState.privacyMode))
+                            .font(.headline)
+                            .lineLimit(1)
+                        Image(systemName: showAccountAuthorization ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(showAccountAuthorization ? "收起授权信息" : "展开授权信息")
+                if !appState.baseURL.isEmpty {
+                    Button {
+                        copyPrivateText(appState.baseURL)
+                        didCopyServer = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(appState.baseURL).lineLimit(1).truncationMode(.middle)
+                            Image(systemName: didCopyServer ? "checkmark" : "doc.on.doc")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(didCopyServer ? HarvestTheme.green : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(didCopyServer ? "服务器地址已复制" : "复制服务器地址")
+                    .accessibilityValue(appState.baseURL)
+                }
             }
             Spacer(minLength: 6)
             PhotosPicker(selection: $selectedBrandMarkItem, matching: .images) {
@@ -1070,6 +1103,50 @@ struct SettingsView: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    private var accountAuthorizationRows: some View {
+        let email = accountAuthorizationEmail ?? appState.profile?.email ?? ""
+        return VStack(spacing: 7) {
+            LabeledContent {
+                Text(email.isEmpty ? "—" : privacyMaskedText(email, enabled: appState.privacyMode))
+                    .multilineTextAlignment(.trailing)
+            } label: {
+                Label("授权邮箱", systemImage: "envelope")
+            }
+            LabeledContent {
+                Text(accountAuthorizationDate ?? "—").monospacedDigit()
+            } label: {
+                Label("授权时间", systemImage: "calendar")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.vertical, 2)
+    }
+
+    @MainActor private func loadAccountAuthorization() async {
+        accountAuthorizationEmail = nil
+        accountAuthorizationDate = nil
+        didCopyServer = false
+        guard appState.isAuthenticated,
+              let raw = try? await appState.api(APIPath.authInfo, timeoutInterval: 10),
+              !Task.isCancelled else { return }
+        let email = authorizationInfoValue(raw, keys: ["email", "mail", "user_email", "invite_email"]) as? String
+        let username = authorizationInfoValue(raw, keys: ["username", "user_name", "name"]) as? String
+        let trimmed = email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let usernameEmail = username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        accountAuthorizationEmail = trimmed.isEmpty ? (usernameEmail.contains("@") ? usernameEmail : nil) : trimmed
+        let time = authorizationInfoValue(raw, keys: [
+            "time_expire", "expire_time", "expired_at", "expires_at", "authorized_at", "auth_time",
+            "updated_at", "created_at", "expire"
+        ])
+        if let date = authorizationInfoDate(time) {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd"
+            accountAuthorizationDate = formatter.string(from: date)
+        }
     }
 
     private var appearanceGrid: some View {

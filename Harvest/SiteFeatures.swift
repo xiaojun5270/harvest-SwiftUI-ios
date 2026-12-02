@@ -1780,6 +1780,160 @@ private enum SitesContentSection: String, CaseIterable, Identifiable {
     case telegram = "TG 签到"
 
     var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .sites: "globe"
+        case .telegram: "checkmark.seal"
+        }
+    }
+}
+
+private struct SitesPageHeader: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var section: SitesContentSection
+    let accent: Color
+    let unreadCount: Int
+    let showsAppUpdate: Bool
+    let openAppUpdate: () -> Void
+    let openNotices: () -> Void
+    let openSettings: () -> Void
+
+    var body: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                stackedHeader
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        logo
+                        sectionPicker
+                        Spacer(minLength: 0)
+                        shortcuts
+                    }
+                    stackedHeader
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 3)
+        .padding(.bottom, 5)
+    }
+
+    private var stackedHeader: some View {
+        VStack(spacing: 6) {
+            HStack {
+                logo
+                Spacer(minLength: 0)
+                shortcuts
+            }
+            sectionPicker
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var logo: some View {
+        BrandMark(size: 28)
+            .clipShape(Circle())
+            .accessibilityHidden(true)
+    }
+
+    private var sectionPicker: some View {
+        HStack(spacing: 0) {
+            ForEach(SitesContentSection.allCases) { item in
+                sectionButton(item)
+            }
+        }
+        .harvestGlassSurface(cornerRadius: 22)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("站点页面切换")
+    }
+
+    private func sectionButton(_ item: SitesContentSection) -> some View {
+        let isSelected = section == item
+        return Button {
+            section = item
+        } label: {
+            HStack(spacing: 4) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Image(systemName: item.icon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isSelected ? accent : Color.secondary)
+                        .accessibilityHidden(true)
+                }
+                Text(item.rawValue)
+                    .font(.footnote.weight(isSelected ? .semibold : .medium))
+            }
+            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .frame(minHeight: HarvestDesignSystem.Layout.controlHeight)
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(accent.opacity(0.15))
+                        .padding(3)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var shortcuts: some View {
+        HStack(spacing: 0) {
+            if showsAppUpdate {
+                Button(action: openAppUpdate) {
+                    Image(systemName: "arrow.up.circle")
+                        .foregroundStyle(HarvestTheme.coral)
+                }
+                .accessibilityLabel("发现 App 新版本")
+            }
+
+            Button(action: openNotices) {
+                Image(systemName: unreadCount > 0 ? "bell.fill" : "bell")
+                    .overlay(alignment: .topTrailing) {
+                        if unreadCount > 0 {
+                            Text(unreadCount > 99 ? "99+" : "\(unreadCount)")
+                                .font(.system(size: 9, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 3)
+                                .frame(minWidth: 14, minHeight: 14)
+                                .background(HarvestTheme.coral, in: Capsule())
+                                .offset(x: 9, y: -6)
+                                .accessibilityHidden(true)
+                        }
+                    }
+            }
+            .accessibilityLabel("消息")
+            .accessibilityValue(unreadCount > 0 ? "\(unreadCount) 条未读" : "")
+
+            Button(action: openSettings) {
+                Image(systemName: "gearshape")
+            }
+            .accessibilityLabel("设置")
+
+            CurrentScreenShareButton()
+        }
+        .buttonStyle(SitesHeaderShortcutStyle())
+        .foregroundStyle(Color.primary)
+        .harvestGlassSurface(cornerRadius: 22)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+private struct SitesHeaderShortcutStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let side = HarvestDesignSystem.Layout.controlHeight
+        configuration.label
+            .font(.system(size: 16, weight: .semibold))
+            .frame(width: side, height: side)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.55 : 1)
+    }
 }
 
 private struct TelegramSitesSection: View {
@@ -1797,6 +1951,10 @@ struct SitesView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.openURL) private var openURL
     @Environment(\.harvestFlowEffectsPaused) private var parentFlowEffectsPaused
+    let showsAppUpdate: Bool
+    let openAppUpdate: () -> Void
+    let openNotices: () -> Void
+    let openSettings: () -> Void
     @StateObject private var model = SitesViewModel()
     @State private var selectedSection: SitesContentSection = .sites
     @State private var showAdd = false
@@ -1815,21 +1973,33 @@ struct SitesView: View {
     @State private var isVisible = false
     @State private var visibleSiteLimit = 12
 
+    init(
+        showsAppUpdate: Bool,
+        openAppUpdate: @escaping () -> Void,
+        openNotices: @escaping () -> Void,
+        openSettings: @escaping () -> Void
+    ) {
+        self.showsAppUpdate = showsAppUpdate
+        self.openAppUpdate = openAppUpdate
+        self.openNotices = openNotices
+        self.openSettings = openSettings
+    }
+
     private var visibleSites: [SiteItem] {
         Array(model.filtered.prefix(visibleSiteLimit))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("站点类型", selection: $selectedSection) {
-                ForEach(SitesContentSection.allCases) { section in
-                    Text(section.rawValue).tag(section)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 3)
+            SitesPageHeader(
+                section: $selectedSection,
+                accent: appState.accent.color,
+                unreadCount: appState.unreadNoticeCount,
+                showsAppUpdate: showsAppUpdate,
+                openAppUpdate: openAppUpdate,
+                openNotices: openNotices,
+                openSettings: openSettings
+            )
 
             if selectedSection == .sites {
                 SiteSearchFilterBar(
@@ -1937,6 +2107,7 @@ struct SitesView: View {
         }
         .navigationTitle("站点")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
         // The shell may be created before the stored session finishes restoring.
         // Always run the cache-first load for this session so a late session
         // callback cannot leave the page stuck on the initial synchronizing view.
@@ -2127,6 +2298,7 @@ struct SitesView: View {
 }
 
 private struct SiteSearchFilterBar: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject var model: SitesViewModel
     let openFilters: () -> Void
     let openAdd: () -> Void
@@ -2138,58 +2310,58 @@ private struct SiteSearchFilterBar: View {
     let isRunningGlobalAction: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: HarvestDesignSystem.Spacing.xs) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    SiteSearchTextField(
-                        text: $model.query,
-                        placeholder: "搜索站点、账号、标签"
-                    )
-                    .frame(height: 22)
-                    if !model.query.isEmpty {
-                        Button { model.query = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("清除搜索")
-                    }
-                }
-                .padding(.horizontal, HarvestDesignSystem.Spacing.sm)
-                .frame(minHeight: 38)
-                .background(
-                    Color(uiColor: .tertiarySystemFill),
-                    in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
-                )
-
-                siteToolbar
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 5)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            searchField
+            siteToolbar
         }
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 5)
         .background(Color(uiColor: .secondarySystemBackground))
         .overlay(alignment: .bottom) { Divider() }
     }
 
-    private var siteToolbar: some View {
-        HStack(spacing: 0) {
-            sortMenu
-            toolDivider
-            filterButton
-            toolDivider
-            addMenu
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            SiteSearchTextField(
+                text: $model.query,
+                placeholder: "搜索站点、账号、标签"
+            )
+            if !model.query.isEmpty {
+                Button { model.query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
         }
-        .frame(height: 38)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, minHeight: HarvestDesignSystem.Layout.controlHeight)
         .background(
-            .regularMaterial,
+            Color(uiColor: .tertiarySystemFill),
             in: RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.medium, style: .continuous)
-                .stroke(Color.primary.opacity(0.09), lineWidth: HarvestDesignSystem.Layout.hairline)
+    }
+
+    @ViewBuilder private var siteToolbar: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) { toolbarButtons }
+        } else {
+            toolbarButtons
+        }
+    }
+
+    private var toolbarButtons: some View {
+        HStack(spacing: HarvestDesignSystem.Spacing.xxs) {
+            sortMenu
+            filterButton
+            addMenu
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -2218,11 +2390,7 @@ private struct SiteSearchFilterBar: View {
                 )
             }
         } label: {
-            Image(systemName: model.ascending ? "arrow.up" : "arrow.down")
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 38, height: 38)
-                .foregroundStyle(HarvestTheme.blue)
-                .contentShape(Rectangle())
+            toolbarTile("排序", icon: model.ascending ? "arrow.up" : "arrow.down")
         }
         .buttonStyle(.plain)
         .accessibilityLabel("排序：\(model.sortField.rawValue)，\(model.ascending ? "升序" : "降序")")
@@ -2230,22 +2398,14 @@ private struct SiteSearchFilterBar: View {
     }
 
     private var filterButton: some View {
-        Button(action: openFilters) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "line.3.horizontal.decrease")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(HarvestTheme.blue)
-                if model.activeFilterCount > 0 {
-                    Text("\(min(model.activeFilterCount, 99))")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(minWidth: 13, minHeight: 13)
-                        .background(HarvestTheme.coral, in: Circle())
-                        .offset(x: -2, y: 2)
-                }
-            }
-            .frame(width: 38, height: 38)
-            .contentShape(Rectangle())
+        let count = model.activeFilterCount
+        let countLabel = count > 99 ? "99+" : "\(count)"
+        return Button(action: openFilters) {
+            toolbarTile(
+                count > 0 ? "筛选 \(countLabel)" : "筛选",
+                icon: "slider.horizontal.3",
+                accent: count > 0 ? HarvestTheme.indigo : nil
+            )
         }
         .buttonStyle(.plain)
         .accessibilityLabel("筛选，已启用 \(model.activeFilterCount) 项")
@@ -2279,28 +2439,48 @@ private struct SiteSearchFilterBar: View {
                 .disabled(isRunningGlobalAction)
             }
         } label: {
-            Group {
-                if isRunningGlobalAction {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(HarvestTheme.blue)
-                }
-            }
-            .frame(width: 38, height: 38)
-            .contentShape(Rectangle())
+            toolbarTile("添加", icon: "plus", accent: HarvestTheme.blue, isBusy: isRunningGlobalAction)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("站点配置与批量操作")
         .help("站点操作")
     }
 
-    private var toolDivider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.08))
-            .frame(width: 1, height: 20)
-            .accessibilityHidden(true)
+    private func toolbarTile(
+        _ title: String,
+        icon: String,
+        accent: Color? = nil,
+        isBusy: Bool = false
+    ) -> some View {
+        let cornerRadius = HarvestDesignSystem.Radius.medium
+        let controlSize = HarvestDesignSystem.Layout.controlHeight
+        return VStack(spacing: 2) {
+            Group {
+                if isBusy {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: icon)
+                        .font(.subheadline.weight(.semibold))
+                }
+            }
+            .foregroundStyle(accent ?? Color.primary)
+            .frame(minHeight: 16)
+
+            Text(title)
+                .font(.caption2.weight(accent == nil ? .medium : .semibold))
+                .monospacedDigit()
+                .foregroundStyle(accent == nil ? Color.secondary : Color.primary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .frame(minWidth: controlSize, minHeight: controlSize)
+        .background(
+            accent?.opacity(0.11) ?? Color.clear,
+            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        )
+        .harvestGlassSurface(cornerRadius: cornerRadius)
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
 }
@@ -2350,7 +2530,7 @@ private struct SiteSearchTextField: UIViewRepresentable {
     ) -> CGSize? {
         CGSize(
             width: proposal.width ?? uiView.intrinsicContentSize.width,
-            height: 24
+            height: max(24, ceil(uiView.font?.lineHeight ?? 0) + 4)
         )
     }
 
