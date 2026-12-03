@@ -613,6 +613,7 @@ final class TelegramSessionController: ObservableObject {
     @Published private(set) var proxyAddress = UserDefaults.standard.string(forKey: TelegramSessionController.proxyAddressKey) ?? ""
     @Published private(set) var isUpdatingProxy = false
     @Published private(set) var proxyRestoreError: String?
+    @Published private(set) var connectionState: ConnectionState?
     @Published var lastError: String?
 
     private static let apiIDKey = "telegram.apiID"
@@ -661,6 +662,19 @@ final class TelegramSessionController: ObservableObject {
 
     var canUseTelegramConnection: Bool { !isUpdatingProxy && proxyRestoreError == nil }
     var isReady: Bool { phase == .ready && canUseTelegramConnection }
+    var connectionLabel: String {
+        if isUpdatingProxy { return "正在应用代理" }
+        if proxyRestoreError != nil { return "代理配置失败" }
+        guard let connectionState else { return "等待初始化" }
+        switch connectionState {
+        case .connectionStateWaitingForNetwork: return "等待网络"
+        case .connectionStateConnectingToProxy: return "正在连接代理"
+        case .connectionStateConnecting: return "正在连接 Telegram"
+        case .connectionStateUpdating: return "正在同步"
+        case .connectionStateReady: return "已连接"
+        }
+    }
+
     var canEditProxy: Bool {
         !isApplyingParameters && !isUpdatingProxy && runningBotIDs.isEmpty
             && phase != .configuring && phase != .loggingOut
@@ -682,8 +696,10 @@ final class TelegramSessionController: ObservableObject {
         phase = .starting
         client = manager.createClient { [weak self] data, client in
             guard let update = try? client.decoder.decode(Update.self, from: data) else { return }
+            let clientID = client.id
             Task { @MainActor [weak self] in
-                self?.receive(update)
+                guard let self, self.client?.id == clientID else { return }
+                self.receive(update)
             }
         }
     }
@@ -709,6 +725,35 @@ final class TelegramSessionController: ObservableObject {
         proxyAddress = address?.text ?? ""
         UserDefaults.standard.set(proxyAddress, forKey: Self.proxyAddressKey)
         proxyRestoreError = nil
+    }
+
+    func testProxyAddress(_ input: String) async throws {
+        guard let address = TelegramProxyAddress(text: input) else {
+            throw TelegramCheckinError.invalidConfiguration("请输入 HTTP 或 SOCKS5 代理地址，包含主机和端口")
+        }
+        guard let client, phase != .loggingOut else {
+            throw TelegramCheckinError.invalidConfiguration("Telegram 正在初始化，请稍后再试")
+        }
+        do {
+            // TDLib can probe a production data center before account authorization.
+            try await client.testProxy(dcId: 2, proxy: address.proxy, timeout: 10)
+        } catch let error as TDLibKit.Error {
+            if error.code == 406 {
+                throw TelegramCheckinError.invalidConfiguration("Telegram 结束了本次连接测试，请稍后重试。")
+            }
+            let message = error.message.lowercased()
+            let reason: String
+            if message.contains("timeout") || message.contains("timed out") {
+                reason = "连接超时。请确认 iPhone 能访问内网代理，并允许 Harvest 使用本地网络。"
+            } else if message.contains("refused") {
+                reason = "代理拒绝连接。请检查代理端口和局域网访问设置。"
+            } else if message.contains("407") || message.contains("authentication required") {
+                reason = "代理要求身份验证。请使用手机可以直接访问的代理端口。"
+            } else {
+                reason = "连接失败（\(error.code)）\(error.message)"
+            }
+            throw TelegramCheckinError.invalidConfiguration(reason)
+        }
     }
 
     private func applyProxy(_ address: TelegramProxyAddress?, client: TDLibClient) async throws {
@@ -1055,6 +1100,8 @@ final class TelegramSessionController: ObservableObject {
         switch update {
         case .updateAuthorizationState(let value):
             handleAuthorizationState(value.authorizationState)
+        case .updateConnectionState(let value):
+            connectionState = value.state
         case .updateNewMessage(let value):
             handleIncomingMessage(value.message)
         case .updateMessageContent(let value):
@@ -1091,6 +1138,7 @@ final class TelegramSessionController: ObservableObject {
         case .authorizationStateClosed:
             phase = .starting
             client = nil
+            connectionState = nil
             hasAppliedParameters = false
             schedulerTask?.cancel()
             Task { @MainActor [weak self] in
@@ -2436,6 +2484,12 @@ private struct TelegramBotCard: View {
 }
 
 private struct TelegramAccountSheet: View {
+    private struct ProxyFeedback {
+        let address: String
+        let message: String
+        let isError: Bool
+    }
+
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var controller: TelegramSessionController
 
@@ -2445,8 +2499,8 @@ private struct TelegramAccountSheet: View {
     @State private var code = ""
     @State private var password = ""
     @State private var proxyInput = ""
-    @State private var proxyFeedback: String?
-    @State private var proxySaveFailed = false
+    @State private var proxyFeedback: ProxyFeedback?
+    @State private var isTestingProxy = false
 
     var body: some View {
         NavigationStack {
@@ -2490,6 +2544,8 @@ private struct TelegramAccountSheet: View {
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .disabled(controller.isUpdatingProxy || isTestingProxy)
+            LabeledContent("Telegram 连接", value: controller.connectionLabel)
             Button {
                 Task { await saveProxy() }
             } label: {
@@ -2499,11 +2555,29 @@ private struct TelegramAccountSheet: View {
                     Text("保存代理")
                 }
             }
-            .disabled(!controller.canEditProxy)
-            if let feedback = proxyFeedback ?? controller.proxyRestoreError {
-                Text(feedback)
+            .disabled(!controller.canEditProxy || isTestingProxy)
+            Button {
+                Task { await testProxy() }
+            } label: {
+                if isTestingProxy {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("正在通过代理连接 Telegram…")
+                    }
+                } else {
+                    Label("测试连接", systemImage: "network")
+                }
+            }
+            .disabled(isTestingProxy || controller.isUpdatingProxy || proxyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if let feedback = proxyFeedback, feedback.address == proxyInput {
+                Text(feedback.message)
                     .font(.caption)
-                    .foregroundStyle(proxySaveFailed || proxyFeedback == nil ? HarvestTheme.coral : Color.secondary)
+                    .foregroundStyle(feedback.isError ? HarvestTheme.coral : Color.secondary)
+            }
+            if let error = controller.proxyRestoreError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(HarvestTheme.coral)
             }
         } header: {
             Text("Telegram 代理")
@@ -2513,15 +2587,35 @@ private struct TelegramAccountSheet: View {
     }
 
     private func saveProxy() async {
+        guard !isTestingProxy else { return }
+        let address = proxyInput
         proxyFeedback = nil
         do {
-            try await controller.saveProxyAddress(proxyInput)
+            try await controller.saveProxyAddress(address)
             proxyInput = controller.proxyAddress
-            proxySaveFailed = false
-            proxyFeedback = proxyInput.isEmpty ? "已保存直连设置" : "已保存 Telegram 代理"
+            if proxyInput.isEmpty {
+                proxyFeedback = ProxyFeedback(address: proxyInput, message: "已保存直连设置", isError: false)
+            } else {
+                await testProxy(afterSaving: true)
+            }
         } catch {
-            proxySaveFailed = true
-            proxyFeedback = error.localizedDescription
+            proxyFeedback = ProxyFeedback(address: address, message: error.localizedDescription, isError: true)
+        }
+    }
+
+    private func testProxy(afterSaving: Bool = false) async {
+        guard !isTestingProxy else { return }
+        let address = proxyInput
+        isTestingProxy = true
+        proxyFeedback = nil
+        defer { isTestingProxy = false }
+        do {
+            try await controller.testProxyAddress(address)
+            let message = afterSaving ? "代理已保存，Telegram 连通性测试通过。" : "Telegram 连通性测试通过。"
+            proxyFeedback = ProxyFeedback(address: address, message: message, isError: false)
+        } catch {
+            let message = afterSaving ? "代理已保存。\(error.localizedDescription)" : error.localizedDescription
+            proxyFeedback = ProxyFeedback(address: address, message: message, isError: true)
         }
     }
 
