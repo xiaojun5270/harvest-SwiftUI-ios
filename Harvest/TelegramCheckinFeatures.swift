@@ -9,7 +9,7 @@ import UIKit
 enum TelegramBackgroundTaskConfiguration {
     static let identifier = "com.ptools.harvest.telegram-checkin"
 }
-enum TelegramCheckinRunStatus: String, Codable, CaseIterable {
+enum TelegramCheckinRunStatus: String, Codable, CaseIterable, Sendable {
     case idle
     case running
     case success
@@ -53,14 +53,14 @@ enum TelegramCheckinRunStatus: String, Codable, CaseIterable {
     var isSuccessful: Bool { self == .success }
 }
 
-enum TelegramCheckinTrigger: String, Codable {
+enum TelegramCheckinTrigger: String, Codable, Sendable {
     case manual
     case scheduled
 
     var label: String { self == .manual ? "手动" : "定时" }
 }
 
-enum TelegramCheckinStepKind: String, Codable {
+enum TelegramCheckinStepKind: String, Codable, Sendable {
     case resolveBot
     case sendCommand
     case receiveResponse
@@ -91,7 +91,7 @@ enum TelegramCheckinStepKind: String, Codable {
     }
 }
 
-struct TelegramCheckinStep: Codable, Identifiable, Equatable {
+struct TelegramCheckinStep: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let kind: TelegramCheckinStepKind
     let status: TelegramCheckinRunStatus
@@ -195,7 +195,7 @@ struct TelegramCheckinBot: Codable, Identifiable, Equatable {
     }
 }
 
-struct TelegramCheckinHistory: Codable, Identifiable, Equatable {
+struct TelegramCheckinHistory: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let botID: UUID
     let botName: String
@@ -555,6 +555,47 @@ enum TelegramCheckinError: LocalizedError {
     }
 }
 
+private struct TelegramProxyAddress {
+    let server: String
+    let port: Int
+    let kind: Kind
+
+    enum Kind: String {
+        case http
+        case socks5
+    }
+
+    init?(text: String) {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = value.contains("://") ? value : "http://\(value)"
+        guard !value.isEmpty, let parts = URLComponents(string: url),
+              let scheme = parts.scheme?.lowercased(), let kind = Kind(rawValue: scheme),
+              let host = parts.host, !host.isEmpty, !host.contains(where: \.isWhitespace),
+              let port = parts.port, (1...65_535).contains(port),
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              parts.path.isEmpty || parts.path == "/" else { return nil }
+        self.server = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        self.port = port
+        self.kind = kind
+    }
+
+    var text: String {
+        let host = server.contains(":") ? "[\(server)]" : server
+        return "\(kind.rawValue)://\(host):\(port)"
+    }
+
+    var proxy: TDLibKit.Proxy {
+        let type: ProxyType
+        switch kind {
+        case .http:
+            type = .proxyTypeHttp(ProxyTypeHttp(httpOnly: false, password: "", username: ""))
+        case .socks5:
+            type = .proxyTypeSocks5(ProxyTypeSocks5(password: "", username: ""))
+        }
+        return TDLibKit.Proxy(port: port, server: server, type: type)
+    }
+}
+
 @MainActor
 final class TelegramSessionController: ObservableObject {
     private static var instance: TelegramSessionController?
@@ -569,12 +610,17 @@ final class TelegramSessionController: ObservableObject {
     @Published private(set) var phase: TelegramAuthorizationPhase = .starting
     @Published private(set) var accountName = ""
     @Published private(set) var runningBotIDs: Set<UUID> = []
+    @Published private(set) var proxyAddress = UserDefaults.standard.string(forKey: TelegramSessionController.proxyAddressKey) ?? ""
+    @Published private(set) var isUpdatingProxy = false
+    @Published private(set) var proxyRestoreError: String?
     @Published var lastError: String?
 
     private static let apiIDKey = "telegram.apiID"
     private static let apiHashKey = "telegram.apiHash"
     private static let phoneKey = "telegram.phone"
     private static let databaseKey = "telegram.databaseEncryptionKey"
+    private static let proxyAddressKey = "telegram.proxyAddress"
+    private static let proxyComment = "Harvest Telegram"
 
     private struct PendingResponse {
         let chatID: Int64
@@ -584,6 +630,7 @@ final class TelegramSessionController: ObservableObject {
         let baselineReplyMarkup: ReplyMarkup?
         let startedAt: Foundation.Date
         let continuation: CheckedContinuation<RecentResponse?, Never>
+        let timeoutTask: Task<Void, Never>
     }
 
     private struct RecentResponse {
@@ -602,14 +649,22 @@ final class TelegramSessionController: ObservableObject {
     private let manager: TDLibClientManager
     private var client: TDLibClient?
     private var isApplyingParameters = false
+    private var hasAppliedParameters = false
     private var pendingPhone: String?
     private var schedulerTask: Task<Void, Never>?
     private var isCheckingDueBots = false
+    private var runningBotUsernames: Set<String> = []
+    private var runningChatIDs: Set<Int64> = []
     private var pendingResponses: [UUID: PendingResponse] = [:]
     private var recentResponses: [Int64: [RecentResponse]] = [:]
     private weak var notificationAppState: AppState?
 
-    var isReady: Bool { phase == .ready }
+    var canUseTelegramConnection: Bool { !isUpdatingProxy && proxyRestoreError == nil }
+    var isReady: Bool { phase == .ready && canUseTelegramConnection }
+    var canEditProxy: Bool {
+        !isApplyingParameters && !isUpdatingProxy && runningBotIDs.isEmpty
+            && phase != .configuring && phase != .loggingOut
+    }
     var savedAPIID: String { KeychainStore.get(Self.apiIDKey) ?? "" }
     var savedPhone: String { KeychainStore.get(Self.phoneKey) ?? "" }
     var hasSavedCredentials: Bool {
@@ -633,7 +688,59 @@ final class TelegramSessionController: ObservableObject {
         }
     }
 
+    func saveProxyAddress(_ input: String) async throws {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = TelegramProxyAddress(text: text)
+        guard text.isEmpty || address != nil else {
+            throw TelegramCheckinError.invalidConfiguration("请输入 HTTP 或 SOCKS5 代理地址，包含主机和端口")
+        }
+        guard canEditProxy else {
+            throw TelegramCheckinError.invalidConfiguration("请等待当前 Telegram 操作完成后再保存代理")
+        }
+
+        isUpdatingProxy = true
+        defer {
+            isUpdatingProxy = false
+            resumeTelegramConnectionIfPossible()
+        }
+        if hasAppliedParameters, let client {
+            try await applyProxy(address, client: client)
+        }
+        proxyAddress = address?.text ?? ""
+        UserDefaults.standard.set(proxyAddress, forKey: Self.proxyAddressKey)
+        proxyRestoreError = nil
+    }
+
+    private func applyProxy(_ address: TelegramProxyAddress?, client: TDLibClient) async throws {
+        guard let address else {
+            _ = try await client.disableProxy()
+            return
+        }
+        let proxy = address.proxy
+        let proxies = try await client.getProxies()
+        if let current = proxies.proxies.first(where: { $0.comment == Self.proxyComment }) {
+            if current.proxy != proxy || !current.isEnabled {
+                _ = try await client.editProxy(comment: Self.proxyComment, enable: true, proxy: proxy, proxyId: current.id)
+            }
+        } else {
+            _ = try await client.addProxy(comment: Self.proxyComment, enable: true, proxy: proxy)
+        }
+    }
+
+    private func resumeTelegramConnectionIfPossible() {
+        guard canUseTelegramConnection else { return }
+        if phase == .needsPhone, let phone = pendingPhone {
+            pendingPhone = nil
+            Task { await submitPhone(phone) }
+        } else if isReady {
+            Task { await loadAccount() }
+            startScheduler()
+            Self.scheduleBackgroundRefreshIfNeeded()
+        }
+    }
+
     func connect(apiIDText: String, apiHash: String, phone: String) {
+        guard canUseTelegramConnection else { return }
         let normalizedHash = apiHash.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let apiID = Int(apiIDText.trimmingCharacters(in: .whitespacesAndNewlines)), apiID > 0 else {
@@ -657,6 +764,7 @@ final class TelegramSessionController: ObservableObject {
     }
 
     func submitPhone(_ phone: String) async {
+        guard canUseTelegramConnection else { return }
         let value = phone.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else {
             lastError = "请输入国际格式手机号"
@@ -675,6 +783,7 @@ final class TelegramSessionController: ObservableObject {
     }
 
     func submitCode(_ code: String) async {
+        guard canUseTelegramConnection else { return }
         let value = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, let client else { return }
         do {
@@ -688,6 +797,7 @@ final class TelegramSessionController: ObservableObject {
     }
 
     func submitPassword(_ password: String) async {
+        guard canUseTelegramConnection else { return }
         guard !password.isEmpty, let client else { return }
         do {
             lastError = nil
@@ -814,8 +924,12 @@ final class TelegramSessionController: ObservableObject {
     func run(botID: UUID, trigger: TelegramCheckinTrigger) async throws -> TelegramCheckinHistory {
         guard isReady, let client else { throw TelegramCheckinError.notAuthorized }
         guard var bot = TelegramCheckinStore.shared.bot(id: botID) else { throw TelegramCheckinError.botNotFound }
-        guard !runningBotIDs.contains(botID) else { throw TelegramCheckinError.alreadyRunning }
-        guard !bot.normalizedUsername.isEmpty else {
+        let username = bot.normalizedUsername.lowercased()
+        let chatAlreadyRunning = bot.resolvedChatID.map { runningChatIDs.contains($0) } ?? false
+        guard !runningBotIDs.contains(botID), !runningBotUsernames.contains(username), !chatAlreadyRunning else {
+            throw TelegramCheckinError.alreadyRunning
+        }
+        guard !username.isEmpty else {
             throw TelegramCheckinError.invalidConfiguration("Bot 用户名不能为空")
         }
         guard !bot.commands.isEmpty else {
@@ -828,8 +942,12 @@ final class TelegramSessionController: ObservableObject {
             try TelegramCheckinStore.shared.claimAutomaticRun(id: botID, at: startedAt)
         }
         runningBotIDs.insert(botID)
+        runningBotUsernames.insert(username)
         TelegramCheckinStore.shared.beginRun(id: botID)
-        defer { runningBotIDs.remove(botID) }
+        defer {
+            runningBotUsernames.remove(username)
+            runningBotIDs.remove(botID)
+        }
 
         let result: (
             status: TelegramCheckinRunStatus,
@@ -841,8 +959,10 @@ final class TelegramSessionController: ObservableObject {
             bot = TelegramCheckinStore.shared.bot(id: botID) ?? bot
             result = try await executeOnce(bot: bot, trigger: trigger, client: client)
         } catch {
-            TelegramCheckinStore.shared.clearResolvedChat(id: botID)
-            let message = readableError(error)
+            let message = Task.isCancelled ? "签到已取消" : readableError(error)
+            if !Task.isCancelled, !(error is TelegramCheckinError) {
+                TelegramCheckinStore.shared.clearResolvedChat(id: botID)
+            }
             result = (
                 .failure,
                 message,
@@ -850,7 +970,7 @@ final class TelegramSessionController: ObservableObject {
                 [TelegramCheckinStep(
                     kind: .resolveBot,
                     status: .failure,
-                    detail: "无法连接 Bot",
+                    detail: message,
                     rawPayload: message
                 )]
             )
@@ -871,12 +991,23 @@ final class TelegramSessionController: ObservableObject {
     }
 
     func runAllEnabled(trigger: TelegramCheckinTrigger = .manual) async -> [TelegramCheckinHistory] {
-        var records: [TelegramCheckinHistory] = []
         let ids = TelegramCheckinStore.shared.bots.filter(\.isEnabled).map(\.id)
-        for id in ids {
-            if let record = try? await run(botID: id, trigger: trigger) { records.append(record) }
+        return await runBatch(ids, trigger: trigger)
+    }
+
+    private func runBatch(_ ids: [UUID], trigger: TelegramCheckinTrigger) async -> [TelegramCheckinHistory] {
+        await withTaskGroup(of: TelegramCheckinHistory?.self) { group in
+            for id in ids {
+                group.addTaskUnlessCancelled {
+                    try? await self.run(botID: id, trigger: trigger)
+                }
+            }
+            var records: [TelegramCheckinHistory] = []
+            for await record in group {
+                if let record { records.append(record) }
+            }
+            return records
         }
-        return records
     }
 
     func resumeForegroundScheduling() {
@@ -945,10 +1076,7 @@ final class TelegramSessionController: ObservableObject {
             }
         case .authorizationStateWaitPhoneNumber:
             phase = .needsPhone
-            if let phone = pendingPhone {
-                pendingPhone = nil
-                Task { await submitPhone(phone) }
-            }
+            resumeTelegramConnectionIfPossible()
         case .authorizationStateWaitCode:
             phase = .needsCode
         case .authorizationStateWaitPassword(let value):
@@ -956,15 +1084,14 @@ final class TelegramSessionController: ObservableObject {
         case .authorizationStateReady:
             phase = .ready
             lastError = nil
-            Task { await loadAccount() }
-            startScheduler()
-            Self.scheduleBackgroundRefreshIfNeeded()
+            resumeTelegramConnectionIfPossible()
         case .authorizationStateLoggingOut, .authorizationStateClosing:
             phase = .loggingOut
             schedulerTask?.cancel()
         case .authorizationStateClosed:
             phase = .starting
             client = nil
+            hasAppliedParameters = false
             schedulerTask?.cancel()
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 250_000_000)
@@ -982,15 +1109,22 @@ final class TelegramSessionController: ObservableObject {
     }
 
     private func applyParametersIfPossible() async {
-        guard !isApplyingParameters, let client,
+        guard !isApplyingParameters, !hasAppliedParameters else { return }
+        guard let client,
               let apiID = Int(KeychainStore.get(Self.apiIDKey) ?? ""),
               let apiHash = KeychainStore.get(Self.apiHashKey), !apiHash.isEmpty else {
             phase = .needsCredentials
             return
         }
         isApplyingParameters = true
+        let storedProxy = UserDefaults.standard.string(forKey: Self.proxyAddressKey)
+        isUpdatingProxy = storedProxy != nil
         phase = .configuring
-        defer { isApplyingParameters = false }
+        defer {
+            isApplyingParameters = false
+            isUpdatingProxy = false
+            if storedProxy != nil { resumeTelegramConnectionIfPossible() }
+        }
         do {
             let directories = try telegramDirectories()
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
@@ -1010,6 +1144,20 @@ final class TelegramSessionController: ObservableObject {
                 useSecretChats: false,
                 useTestDc: false
             )
+            guard self.client === client else { return }
+            hasAppliedParameters = true
+            if let storedProxy {
+                do {
+                    let address = TelegramProxyAddress(text: storedProxy)
+                    guard storedProxy.isEmpty || address != nil else {
+                        throw TelegramCheckinError.invalidConfiguration("保存的代理地址格式无效")
+                    }
+                    try await applyProxy(address, client: client)
+                    proxyRestoreError = nil
+                } catch {
+                    proxyRestoreError = "无法应用 Telegram 代理：\(readableError(error))"
+                }
+            }
         } catch {
             fail(error)
             phase = .failed(readableError(error))
@@ -1093,6 +1241,8 @@ final class TelegramSessionController: ObservableObject {
         guard !bot.commands.isEmpty else {
             throw TelegramCheckinError.invalidConfiguration("至少需要一条签到命令")
         }
+        guard runningChatIDs.insert(chatID).inserted else { throw TelegramCheckinError.alreadyRunning }
+        defer { runningChatIDs.remove(chatID) }
         var status = TelegramCheckinRunStatus.success
         var responses: [String] = []
         var totalAttempts = 0
@@ -1104,6 +1254,7 @@ final class TelegramSessionController: ObservableObject {
             )?
             var commandSteps: [TelegramCheckinStep] = []
             for attempt in 0...bot.retryCount {
+                try Task.checkCancellation()
                 totalAttempts += 1
                 do {
                     let current = try await executeCommand(command, bot: bot, chatID: chatID, client: client)
@@ -1111,6 +1262,7 @@ final class TelegramSessionController: ObservableObject {
                     commandResult = (current.status, current.response, commandSteps)
                     if current.status != .timeout || attempt == bot.retryCount { break }
                 } catch {
+                    try Task.checkCancellation()
                     if attempt == bot.retryCount {
                         let message = readableError(error)
                         commandSteps.append(TelegramCheckinStep(
@@ -1127,7 +1279,13 @@ final class TelegramSessionController: ObservableObject {
                         break
                     }
                     let chat = try await client.searchPublicChat(username: bot.normalizedUsername)
-                    chatID = chat.id
+                    if chatID != chat.id {
+                        guard runningChatIDs.insert(chat.id).inserted else {
+                            throw TelegramCheckinError.alreadyRunning
+                        }
+                        runningChatIDs.remove(chatID)
+                        chatID = chat.id
+                    }
                     TelegramCheckinStore.shared.cacheResolvedChat(
                         id: bot.id,
                         chatID: chat.id,
@@ -1199,6 +1357,7 @@ final class TelegramSessionController: ObservableObject {
             startedAt: startedAt,
             timeoutSeconds: bot.timeoutSeconds
         ) else {
+            try Task.checkCancellation()
             let message = "等待 Bot 回复超时"
             steps.append(TelegramCheckinStep(
                 kind: .receiveResponse,
@@ -1270,6 +1429,7 @@ final class TelegramSessionController: ObservableObject {
                     timeoutSeconds: bot.timeoutSeconds,
                     client: client
                 ) else {
+                    try Task.checkCancellation()
                     let message = "已点击面板按钮，但等待 Bot 最终回复超时"
                     steps.append(TelegramCheckinStep(
                         kind: .panelAction,
@@ -1627,18 +1787,27 @@ final class TelegramSessionController: ObservableObject {
             return recent
         }
         let pendingID = UUID()
-        return await withCheckedContinuation { continuation in
-            pendingResponses[pendingID] = PendingResponse(
-                chatID: chatID,
-                afterMessageID: afterMessageID,
-                acceptsSameMessageID: acceptsSameMessageID,
-                baselineText: baseline?.text,
-                baselineReplyMarkup: baseline?.replyMarkup,
-                startedAt: startedAt,
-                continuation: continuation
-            )
+        return await withTaskCancellationHandler {
+            guard !Task.isCancelled else { return nil }
+            return await withCheckedContinuation { continuation in
+                let timeoutTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(max(5, timeoutSeconds))) }
+                    catch { return }
+                    self?.finishPendingResponse(id: pendingID, response: nil)
+                }
+                pendingResponses[pendingID] = PendingResponse(
+                    chatID: chatID,
+                    afterMessageID: afterMessageID,
+                    acceptsSameMessageID: acceptsSameMessageID,
+                    baselineText: baseline?.text,
+                    baselineReplyMarkup: baseline?.replyMarkup,
+                    startedAt: startedAt,
+                    continuation: continuation,
+                    timeoutTask: timeoutTask
+                )
+            }
+        } onCancel: {
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(max(5, timeoutSeconds)) * 1_000_000_000)
                 self?.finishPendingResponse(id: pendingID, response: nil)
             }
         }
@@ -1662,6 +1831,7 @@ final class TelegramSessionController: ObservableObject {
 
     private func finishPendingResponse(id: UUID, response: RecentResponse?) {
         guard let pending = pendingResponses.removeValue(forKey: id) else { return }
+        pending.timeoutTask.cancel()
         pending.continuation.resume(returning: response)
     }
 
@@ -1669,8 +1839,12 @@ final class TelegramSessionController: ObservableObject {
         guard schedulerTask == nil || schedulerTask?.isCancelled == true else { return }
         schedulerTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                await self?.runDueBots()
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if UIApplication.shared.applicationState == .active {
+                    // Leaving the panel stops future checks; already-started runs finish independently.
+                    Task { @MainActor [weak self] in await self?.runDueBots() }
+                }
+                do { try await Task.sleep(for: .seconds(30)) }
+                catch { return }
             }
         }
     }
@@ -1685,11 +1859,8 @@ final class TelegramSessionController: ObservableObject {
             !runningBotIDs.contains(bot.id) && store.isDueForAutomaticRun(id: bot.id, at: now)
         }.map(\.id)
 
-        for id in dueIDs {
-            guard isReady, !Task.isCancelled else { break }
-            // run() rechecks the current state and persists a claim before sending any command.
-            _ = try? await run(botID: id, trigger: .scheduled)
-        }
+        // Each run rechecks its schedule and persists a claim before sending.
+        _ = await runBatch(dueIDs, trigger: .scheduled)
     }
 
     private func fail(_ error: Swift.Error) {
@@ -2273,6 +2444,9 @@ private struct TelegramAccountSheet: View {
     @State private var phone = ""
     @State private var code = ""
     @State private var password = ""
+    @State private var proxyInput = ""
+    @State private var proxyFeedback: String?
+    @State private var proxySaveFailed = false
 
     var body: some View {
         NavigationStack {
@@ -2290,7 +2464,9 @@ private struct TelegramAccountSheet: View {
                     }
                 }
 
+                proxySection
                 phaseContent
+                    .disabled(!controller.canUseTelegramConnection)
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Telegram 账号")
@@ -2303,7 +2479,49 @@ private struct TelegramAccountSheet: View {
             .onAppear {
                 apiID = controller.savedAPIID
                 phone = controller.savedPhone
+                proxyInput = controller.proxyAddress
             }
+        }
+    }
+
+    private var proxySection: some View {
+        Section {
+            TextField("内网代理地址", text: $proxyInput, prompt: Text("http://192.168.9.2:3040"))
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button {
+                Task { await saveProxy() }
+            } label: {
+                if controller.isUpdatingProxy {
+                    Label("正在应用代理", systemImage: "ellipsis")
+                } else {
+                    Text("保存代理")
+                }
+            }
+            .disabled(!controller.canEditProxy)
+            if let feedback = proxyFeedback ?? controller.proxyRestoreError {
+                Text(feedback)
+                    .font(.caption)
+                    .foregroundStyle(proxySaveFailed || proxyFeedback == nil ? HarvestTheme.coral : Color.secondary)
+            }
+        } header: {
+            Text("Telegram 代理")
+        } footer: {
+            Text("支持 HTTP CONNECT 和 SOCKS5，需填写内网主机与端口。清空并保存可恢复直连。")
+        }
+    }
+
+    private func saveProxy() async {
+        proxyFeedback = nil
+        do {
+            try await controller.saveProxyAddress(proxyInput)
+            proxyInput = controller.proxyAddress
+            proxySaveFailed = false
+            proxyFeedback = proxyInput.isEmpty ? "已保存直连设置" : "已保存 Telegram 代理"
+        } catch {
+            proxySaveFailed = true
+            proxyFeedback = error.localizedDescription
         }
     }
 

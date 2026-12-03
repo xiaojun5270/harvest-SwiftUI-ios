@@ -38,7 +38,7 @@
         <true/>
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>用于连接局域网中的 Harvest 服务。</string>
+    <string>用于连接局域网中的 Harvest 服务和 Telegram 代理。</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>用于保存仪表盘和站点数据截图。</string>
     <key>UIApplicationSceneManifest</key>

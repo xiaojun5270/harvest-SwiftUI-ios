@@ -1805,19 +1805,19 @@ private struct SitesPageHeader: View {
                 stackedHeader
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         logo
                         sectionPicker
-                        Spacer(minLength: 0)
                         shortcuts
                     }
                     stackedHeader
                 }
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
         .padding(.top, 3)
-        .padding(.bottom, 5)
+        .padding(.bottom, 4)
+        .background(HarvestDesignSystem.Palette.groupedBackground)
     }
 
     private var stackedHeader: some View {
@@ -1828,58 +1828,17 @@ private struct SitesPageHeader: View {
                 shortcuts
             }
             sectionPicker
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private var logo: some View {
-        BrandMark(size: 28)
+        BrandMark(size: 30)
             .clipShape(Circle())
             .accessibilityHidden(true)
     }
 
     private var sectionPicker: some View {
-        HStack(spacing: 0) {
-            ForEach(SitesContentSection.allCases) { item in
-                sectionButton(item)
-            }
-        }
-        .harvestGlassSurface(cornerRadius: 22)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("站点页面切换")
-    }
-
-    private func sectionButton(_ item: SitesContentSection) -> some View {
-        let isSelected = section == item
-        return Button {
-            section = item
-        } label: {
-            HStack(spacing: 4) {
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Image(systemName: item.icon)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(isSelected ? accent : Color.secondary)
-                        .accessibilityHidden(true)
-                }
-                Text(item.rawValue)
-                    .font(.footnote.weight(isSelected ? .semibold : .medium))
-            }
-            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8)
-            .frame(minHeight: HarvestDesignSystem.Layout.controlHeight)
-            .background {
-                if isSelected {
-                    Capsule()
-                        .fill(accent.opacity(0.15))
-                        .padding(3)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        SitesSectionPicker(section: $section, accent: accent)
     }
 
     private var shortcuts: some View {
@@ -1918,21 +1877,88 @@ private struct SitesPageHeader: View {
 
             CurrentScreenShareButton()
         }
-        .buttonStyle(SitesHeaderShortcutStyle())
-        .foregroundStyle(Color.primary)
+        .font(.system(size: 16, weight: .semibold))
+        .buttonStyle(SitesHeaderPressStyle(width: HarvestDesignSystem.Layout.controlHeight))
+        .foregroundStyle(Color.primary.opacity(0.82))
         .harvestGlassSurface(cornerRadius: 22)
         .fixedSize(horizontal: true, vertical: false)
     }
 }
 
-private struct SitesHeaderShortcutStyle: ButtonStyle {
+private struct SitesSectionPicker: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Namespace private var indicator
+    @Binding var section: SitesContentSection
+    let accent: Color
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(SitesContentSection.allCases) { item in
+                sectionButton(item)
+            }
+        }
+        .harvestGlassSurface(cornerRadius: 22)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.83), value: section)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("站点页面切换")
+    }
+
+    private func sectionButton(_ item: SitesContentSection) -> some View {
+        let isSelected = section == item
+        return Button {
+            guard section != item else { return }
+            section = item
+        } label: {
+            HStack(spacing: 4) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Image(systemName: item.icon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isSelected ? accent : Color.secondary)
+                        .accessibilityHidden(true)
+                }
+                Text(item.rawValue)
+                    .font(.footnote.weight(.semibold))
+            }
+            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(SitesHeaderPressStyle())
+        .background {
+            if isSelected {
+                Capsule()
+                    .fill(accent.opacity(0.17))
+                    .padding(3)
+                    .matchedGeometryEffect(id: "selectedSection", in: indicator)
+                    .transition(.identity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct SitesHeaderPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var width: CGFloat? = nil
+
     func makeBody(configuration: Configuration) -> some View {
-        let side = HarvestDesignSystem.Layout.controlHeight
+        let isPressed = configuration.isPressed
         configuration.label
-            .font(.system(size: 16, weight: .semibold))
-            .frame(width: side, height: side)
+            .scaleEffect(isPressed && !reduceMotion ? 0.88 : 1)
+            .opacity(isPressed ? 0.66 : 1)
+            .frame(width: width)
+            .frame(minHeight: HarvestDesignSystem.Layout.controlHeight)
+            .background {
+                Capsule()
+                    .fill(Color.primary.opacity(isPressed ? 0.08 : 0))
+                    .padding(4)
+            }
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.55 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.76), value: isPressed)
     }
 }
 
@@ -2090,7 +2116,8 @@ struct SitesView: View {
                         }
                         .listStyle(.plain)
                         .listRowSpacing(0)
-                        .contentMargins(.vertical, 0, for: .scrollContent)
+                        .contentMargins(.top, 5, for: .scrollContent)
+                        .contentMargins(.bottom, 0, for: .scrollContent)
                         .scrollDismissesKeyboard(.immediately)
                         .scrollContentBackground(.hidden)
                         .background(Color(uiColor: .systemGroupedBackground))
@@ -2317,11 +2344,9 @@ private struct SiteSearchFilterBar: View {
             searchField
             siteToolbar
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
-        .padding(.bottom, 5)
-        .background(Color(uiColor: .secondarySystemBackground))
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
+        .padding(.vertical, 4)
+        .background(HarvestDesignSystem.Palette.groupedBackground)
     }
 
     private var searchField: some View {
@@ -4573,14 +4598,13 @@ private struct SiteListSummaryBar: View {
             summaryContent(showActive: true)
             summaryContent(showActive: false)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .background(Color(uiColor: .secondarySystemBackground))
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
+        .padding(.vertical, 6)
+        .background(HarvestDesignSystem.Palette.groupedBackground)
     }
 
     private func summaryContent(showActive: Bool) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             HStack(spacing: 4) {
                 Text("\(visibleCount)")
                     .font(.subheadline.weight(.bold).monospacedDigit())
@@ -4625,12 +4649,20 @@ private struct SiteListSummaryBar: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Label("\(label) \(value)", systemImage: icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .padding(.vertical, 5)
-                .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .foregroundStyle(color)
+                Text(label)
+                    .foregroundStyle(.secondary)
+                Text("\(value)")
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+            }
+            .font(.caption)
+            .lineLimit(1)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("筛选\(label)站点，共 \(value)")
