@@ -153,6 +153,12 @@ extension View {
     func harvestGlassSurface(cornerRadius: CGFloat = HarvestDesignSystem.Radius.card) -> some View {
         modifier(HarvestGlassSurfaceModifier(cornerRadius: cornerRadius))
     }
+
+    func harvestSiteCardPanel() -> some View {
+        let shape = RoundedRectangle(cornerRadius: HarvestDesignSystem.Radius.small, style: .continuous)
+        return background(Color.primary.opacity(0.022), in: shape)
+            .overlay { shape.stroke(Color.primary.opacity(0.065), lineWidth: HarvestDesignSystem.Layout.hairline) }
+    }
 }
 
 struct HarvestSkeletonCard: View {

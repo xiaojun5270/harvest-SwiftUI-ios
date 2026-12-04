@@ -153,7 +153,7 @@ final class TasksViewModel: ObservableObject {
     private let sessionCacheKey = "tasks.snapshot.v1"
     private let requestTimeout: TimeInterval = 20
 
-    func load(_ appState: AppState) async {
+    func load(_ appState: AppState, showsError: Bool = true) async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer {
@@ -184,7 +184,7 @@ final class TasksViewModel: ObservableObject {
             cachedAt = nil
         } else if usingCachedData {
             recordAppLog(.warning, "任务中心部分刷新失败，继续显示缓存：\(errors.joined(separator: "；"))")
-        } else {
+        } else if showsError, !Task.isCancelled {
             appState.presentedError = errors.joined(separator: "\n")
         }
         if errors.isEmpty { await persistCache(appState) }
@@ -417,7 +417,9 @@ struct TasksView: View {
                 appState.finishInitialPageLoad("tasks", success: !Task.isCancelled)
             }
         }
-        .onChange(of: appState.refreshGeneration) { _, _ in Task { await model.load(appState) } }
+        .onChange(of: appState.refreshGeneration) { _, _ in
+            Task { await model.load(appState, showsError: false) }
+        }
         .sheet(isPresented: $showEditor) { TaskEditorSheet(taskTypes: model.taskTypes, crontabs: model.crontabs) { await model.load(appState) }.environmentObject(appState) }
         .sheet(item: $editingTask) { task in TaskEditorSheet(task: task, taskTypes: model.taskTypes, crontabs: model.crontabs) { await model.load(appState) }.environmentObject(appState) }
         .sheet(item: $selectedResult) { result in
@@ -6031,7 +6033,9 @@ struct NewsView: View {
                 appState.finishInitialPageLoad("news", success: !Task.isCancelled)
             }
         }
-        .onChange(of: appState.refreshGeneration) { _, _ in Task { await load(forceRefresh: true) } }
+        .onChange(of: appState.refreshGeneration) { _, _ in
+            Task { await load(forceRefresh: true, showsError: false) }
+        }
         .onChange(of: selectedSource) { _, _ in
             isLoading = visibleCollections.isEmpty
             Task { await load() }
@@ -6052,7 +6056,7 @@ struct NewsView: View {
         .sheet(isPresented: $showNotices) { NoticeView().environmentObject(appState).presentationDetents([.large]) }
     }
 
-    private func load(forceRefresh: Bool = false) async {
+    private func load(forceRefresh: Bool = false, showsError: Bool = true) async {
         guard let source = activeSource else {
             loadGeneration &+= 1
             loadingSignature = nil
@@ -6200,7 +6204,7 @@ struct NewsView: View {
             cachedCatalogSignatures.insert(signature)
             catalogCacheDates[signature] = cachedAt
         }
-        if finalCollections.isEmpty && !definitions.isEmpty {
+        if showsError, finalCollections.isEmpty, !definitions.isEmpty {
             appState.presentedError = source == .douban
                 ? "豆瓣影视暂时无法获取，请检查后端豆瓣 Cookie 与外网连接"
                 : "TMDB 影视暂时不可用，请检查 TMDB 配置与外网连接"

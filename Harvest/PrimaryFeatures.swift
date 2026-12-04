@@ -762,7 +762,7 @@ final class DashboardViewModel: ObservableObject {
         await load(appState, days: days)
     }
 
-    func load(_ appState: AppState, days _: Int? = nil) async {
+    func load(_ appState: AppState, days _: Int? = nil, showsError: Bool = true) async {
         guard !dashboardLoadInProgress else { return }
         let performanceInterval = HarvestPerformanceMonitor.shared.begin(.dashboardLoad)
         defer { performanceInterval.end() }
@@ -802,10 +802,11 @@ final class DashboardViewModel: ObservableObject {
                 siteUnreadCount: cachedSiteUnread?.unread
             )
         } catch {
-            if let cachedSiteUnread = await cachedSiteUnreadTask.value {
+            let cachedSiteUnread = await cachedSiteUnreadTask.value
+            if let cachedSiteUnread {
                 await applySiteUnreadSummary(cachedSiteUnread, appState: appState, cacheKey: cacheKey)
             }
-            handleDashboardLoadFailure(error, appState: appState)
+            handleDashboardLoadFailure(error, appState: appState, showsError: showsError)
         }
         guard !Task.isCancelled else { return }
         startSiteUnreadRefresh(appState, cacheKey: cacheKey)
@@ -961,13 +962,13 @@ final class DashboardViewModel: ObservableObject {
         await appState.writeSessionCache(snapshot.persistentPayload, name: cacheKey)
     }
 
-    private func handleDashboardLoadFailure(_ error: Error, appState: AppState) {
+    private func handleDashboardLoadFailure(_ error: Error, appState: AppState, showsError: Bool) {
         guard !Task.isCancelled, !isDashboardRequestCancellation(error) else { return }
         recordAppLog(.error, "仪表盘数据加载失败：\(error.localizedDescription)")
         if usingCachedData || hasDisplayableData {
             cachedAt = cachedAt ?? lastUpdated
             usingCachedData = true
-        } else {
+        } else if showsError {
             appState.presentedError = "仪表盘数据加载失败，请稍后重试"
         }
         isLoading = false
@@ -1680,7 +1681,7 @@ struct DashboardView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(max(30, refreshInterval)))
                 if !Task.isCancelled, UIApplication.shared.applicationState != .background {
-                    await model.load(appState, days: trendDays)
+                    await model.load(appState, days: trendDays, showsError: false)
                 }
             }
         }
@@ -1705,7 +1706,7 @@ struct DashboardView: View {
             model.suspendDataUpdatesForBackground()
         } onResume: { duration in
             model.resumeDataUpdates(appState)
-            if duration >= 30 { await model.load(appState, days: trendDays) }
+            if duration >= 30 { await model.load(appState, days: trendDays, showsError: false) }
         }
         .navigationTitle("仪表盘")
         .navigationBarTitleDisplayMode(.inline)

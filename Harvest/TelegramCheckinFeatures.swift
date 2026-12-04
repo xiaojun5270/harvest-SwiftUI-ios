@@ -658,6 +658,7 @@ final class TelegramSessionController: ObservableObject {
     private var runningChatIDs: Set<Int64> = []
     private var pendingResponses: [UUID: PendingResponse] = [:]
     private var recentResponses: [Int64: [RecentResponse]] = [:]
+    private var botAvatarDownloads: [String: Task<UIImage?, Never>] = [:]
     private weak var notificationAppState: AppState?
 
     var canUseTelegramConnection: Bool { !isUpdatingProxy && proxyRestoreError == nil }
@@ -963,6 +964,50 @@ final class TelegramSessionController: ObservableObject {
                 recordAppLog(.warning, "刷新 TG Bot \(bot.displayName) 失败：\(error.localizedDescription)")
             }
         }
+    }
+
+    func fetchBotAvatar(_ bot: TelegramCheckinBot, identity: String) async -> UIImage? {
+        guard isReady, let client, connectionState == .connectionStateReady else { return nil }
+        if let download = botAvatarDownloads[identity] { return await download.value }
+        let download = Task { @MainActor [weak self] () -> UIImage? in
+            guard let self else { return nil }
+            defer { self.botAvatarDownloads[identity] = nil }
+            do {
+                let chat: Chat
+                if let chatID = bot.resolvedChatID, let cachedChat = try? await client.getChat(chatId: chatID) {
+                    chat = cachedChat
+                } else {
+                    chat = try await client.searchPublicChat(username: bot.normalizedUsername)
+                }
+                guard case .chatTypePrivate(let privateChat) = chat.type,
+                      let user = try? await client.getUser(userId: privateChat.userId),
+                      case .userTypeBot(_) = user.type,
+                      let photo = chat.photo?.small ?? user.profilePhoto?.small else { return nil }
+                let file: TDLibKit.File
+                if photo.local.isDownloadingCompleted, !photo.local.path.isEmpty {
+                    file = photo
+                } else {
+                    guard photo.local.canBeDownloaded, self.client === client, self.isReady else { return nil }
+                    file = try await client.downloadFile(
+                        fileId: photo.id,
+                        limit: 0,
+                        offset: 0,
+                        priority: 4,
+                        synchronous: true
+                    )
+                }
+                guard self.client === client, self.isReady,
+                      file.local.isDownloadingCompleted, !file.local.path.isEmpty else { return nil }
+                return await RemoteImageDataCache.shared.storeTelegramBotAvatar(
+                    at: URL(fileURLWithPath: file.local.path),
+                    for: identity
+                )
+            } catch {
+                return nil
+            }
+        }
+        botAvatarDownloads[identity] = download
+        return await download.value
     }
 
     @discardableResult
@@ -1936,6 +1981,7 @@ struct TelegramBotsPanel: View {
     @State private var editingBot: TelegramCheckinBot?
     @State private var historyBot: TelegramCheckinBot?
     @State private var deletingBot: TelegramCheckinBot?
+    @State private var avatarRefreshGeneration = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1958,6 +2004,8 @@ struct TelegramBotsPanel: View {
                             statistics: store.statistics(for: bot.id),
                             canRun: controller.isReady,
                             isRunning: controller.isRunning(bot.id),
+                            canFetchAvatar: controller.isReady && controller.connectionState == .connectionStateReady,
+                            avatarRefreshGeneration: avatarRefreshGeneration,
                             onRun: { Task { await run(bot) } },
                             onHistory: { historyBot = bot },
                             onOpen: { openTelegram(bot) },
@@ -2005,7 +2053,10 @@ struct TelegramBotsPanel: View {
                 .scrollDismissesKeyboard(.immediately)
                 .scrollContentBackground(.hidden)
                 .background(Color(uiColor: .systemGroupedBackground))
-                .refreshable { await controller.refreshConfiguredBots() }
+                .refreshable {
+                    avatarRefreshGeneration &+= 1
+                    await controller.refreshConfiguredBots()
+                }
             }
         }
         .onAppear { controller.resumeForegroundScheduling() }
@@ -2336,150 +2387,235 @@ private struct TelegramBotDiscoverySheet: View {
     }
 }
 
+private struct TelegramBotAvatar: View {
+    private struct LoadRequest: Equatable {
+        let canFetch: Bool
+        let refreshGeneration: Int
+    }
+
+    let bot: TelegramCheckinBot
+    let canFetch: Bool
+    let refreshGeneration: Int
+    @State private var avatar: UIImage?
+    @State private var lastRefreshGeneration = 0
+
+    var body: some View {
+        ZStack {
+            if let avatar {
+                Image(uiImage: avatar)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 44, height: 44)
+                    .clipShape(Circle())
+            } else {
+                Circle().fill(Color.white)
+                Circle().fill(HarvestTheme.blue.opacity(0.12)).padding(2)
+                Image(systemName: "paperplane.fill")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(HarvestTheme.blue)
+            }
+            FlowingCircleBorder(color: bot.isEnabled ? HarvestTheme.blue : Color.secondary, lineWidth: 1.8)
+        }
+        .frame(width: 48, height: 48)
+        .opacity(bot.isEnabled ? 1 : 0.55)
+        .accessibilityHidden(true)
+        .task(id: LoadRequest(canFetch: canFetch, refreshGeneration: refreshGeneration)) {
+            await loadAvatar()
+        }
+    }
+
+    @MainActor private func loadAvatar() async {
+        let username = bot.normalizedUsername.lowercased()
+        guard !username.isEmpty else { return }
+        let identity = "\(bot.id.uuidString)|\(username)"
+        let cached = await RemoteImageDataCache.shared.telegramBotAvatar(for: identity)
+        guard !Task.isCancelled else { return }
+        avatar = cached
+        guard canFetch, cached == nil || lastRefreshGeneration != refreshGeneration else { return }
+        lastRefreshGeneration = refreshGeneration
+        if let fetched = await TelegramSessionController.shared.fetchBotAvatar(bot, identity: identity),
+           !Task.isCancelled {
+            avatar = fetched
+        }
+    }
+}
+
 private struct TelegramBotCard: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let bot: TelegramCheckinBot
     let statistics: TelegramCheckinCounter
     let canRun: Bool
     let isRunning: Bool
+    let canFetchAvatar: Bool
+    let avatarRefreshGeneration: Int
     let onRun: () -> Void
     let onHistory: () -> Void
     let onOpen: () -> Void
     let onToggle: (Bool) -> Void
 
+    private static let replySeparators = Set("─━═—⎯_-＝=┄┅┈┉")
     private var status: TelegramCheckinRunStatus { isRunning ? .running : bot.lastStatus }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle().fill(Color.white)
-                    Circle().fill(HarvestTheme.blue.opacity(0.12)).padding(2)
-                    Image(systemName: "paperplane.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(HarvestTheme.blue)
-                    FlowingCircleBorder(color: bot.isEnabled ? HarvestTheme.blue : Color.secondary, lineWidth: 1.8)
-                }
-                .frame(width: 46, height: 46)
-                .opacity(bot.isEnabled ? 1 : 0.55)
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            checkinConfiguration
+            botStatistics
+            recentActivity
+        }
+        .padding(HarvestDesignSystem.Layout.compactCardInset)
+        .harvestGlassSurface(cornerRadius: HarvestTheme.cardCornerRadius)
+        .padding(.horizontal, HarvestDesignSystem.Layout.pageInset)
+        .padding(.vertical, 1)
+    }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(bot.displayName)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text("@\(bot.normalizedUsername)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
+    private var header: some View {
+        HStack(spacing: 9) {
+            TelegramBotAvatar(bot: bot, canFetch: canFetchAvatar, refreshGeneration: avatarRefreshGeneration)
+                .id(bot.normalizedUsername.lowercased())
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(bot.displayName)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+                Text("@\(bot.normalizedUsername)")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .trailing, spacing: 4) {
                 Label(status.label, systemImage: status.icon)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(status.color)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(status.color.opacity(0.10), in: Capsule())
-                Toggle("", isOn: Binding(get: { bot.isEnabled }, set: onToggle))
+                    .lineLimit(1)
+
+                Toggle("启用 \(bot.displayName)", isOn: Binding(get: { bot.isEnabled }, set: onToggle))
                     .labelsHidden()
-                    .controlSize(.small)
+                    .controlSize(.mini)
+                    .tint(HarvestTheme.blue)
             }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
 
-            HStack(spacing: 7) {
-                Label(bot.commands.joined(separator: " → "), systemImage: "terminal")
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Label(bot.scheduleText, systemImage: "calendar.badge.clock")
-                    .lineLimit(1)
+    private var checkinConfiguration: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            Label(bot.commands.joined(separator: " → "), systemImage: "terminal")
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Label(bot.scheduleText, systemImage: "calendar.badge.clock")
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .layoutPriority(1)
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 3)
+    }
+
+    private var botStatistics: some View {
+        let columnCount = dynamicTypeSize.isAccessibilitySize ? 2 : 4
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: columnCount)
+        return LazyVGrid(columns: columns, spacing: 5) {
+            SiteCardMetric(
+                icon: "arrow.triangle.2.circlepath", label: "执行", value: "\(statistics.runs)",
+                color: HarvestDesignSystem.Palette.siteTransfer
+            )
+            SiteCardMetric(
+                icon: "checkmark.seal.fill", label: "成功", value: "\(statistics.successes)",
+                color: HarvestDesignSystem.Palette.siteActivity
+            )
+            SiteCardMetric(
+                icon: "exclamationmark.circle.fill", label: "失败", value: "\(statistics.failures + statistics.timeouts)",
+                color: HarvestTheme.coral
+            )
+            SiteCardMetric(
+                icon: "percent", label: "成功率", value: "\(Int((statistics.successRate * 100).rounded()))%",
+                color: HarvestDesignSystem.Palette.siteSecondary
+            )
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 7)
+        .harvestSiteCardPanel()
+    }
+
+    private var responsePreview: String {
+        bot.lastResponse.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { line in
+                !line.isEmpty && !(line.count >= 3 && line.allSatisfy { Self.replySeparators.contains($0) || $0.isWhitespace })
             }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .joined(separator: " ")
+    }
 
-            botStatistics
-
-            if !bot.lastResponse.isEmpty {
-                Text(bot.lastResponse)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            HStack(spacing: 8) {
-                if let date = bot.lastRunAt {
-                    Label(date.formatted(.relative(presentation: .named)), systemImage: "clock")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else {
-                    Text("暂无执行记录")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+    private var recentActivity: some View {
+        let preview = responsePreview
+        return VStack(alignment: .leading, spacing: 2) {
+            if !preview.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "text.bubble")
+                        .foregroundStyle(HarvestDesignSystem.Palette.siteSecondary)
+                        .accessibilityHidden(true)
+                    Text(preview)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
                 }
-                Spacer(minLength: 4)
+                .font(.caption)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("最近回复 \(preview)")
+                .padding(.horizontal, 4)
+                .padding(.top, 4)
+            }
+            HStack(spacing: 2) {
+                Label(
+                    bot.lastRunAt?.formatted(.relative(presentation: .named)) ?? "暂无执行记录",
+                    systemImage: "clock.arrow.circlepath"
+                )
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.leading, 4)
+                Spacer(minLength: 2)
                 Button(action: onHistory) {
-                    Image(systemName: "clock.arrow.circlepath")
+                    actionIcon("clock.arrow.circlepath")
                 }
                 .accessibilityLabel("执行记录")
                 Button(action: onOpen) {
-                    Image(systemName: "arrow.up.right.square")
+                    actionIcon("arrow.up.right.square")
                 }
                 .accessibilityLabel("打开 Telegram")
                 Button(action: onRun) {
-                    if isRunning { ProgressView().controlSize(.small) }
-                    else { Image(systemName: "checkmark.seal.fill") }
+                    if isRunning {
+                        ProgressView().controlSize(.small)
+                            .frame(width: 36, height: 34)
+                    } else {
+                        actionIcon("checkmark.seal.fill")
+                    }
                 }
+                .tint(HarvestTheme.green)
                 .disabled(!canRun || isRunning || !bot.isEnabled)
                 .accessibilityLabel("立即签到")
             }
             .buttonStyle(.borderless)
-            .foregroundStyle(HarvestTheme.blue)
         }
-        .padding(11)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
-                .stroke(status.color.opacity(0.18), lineWidth: 0.8)
-        }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 4)
         .padding(.vertical, 2)
+        .harvestSiteCardPanel()
     }
 
-    private var botStatistics: some View {
-        HStack(spacing: 0) {
-            botMetric("执行", value: "\(statistics.runs)", color: HarvestTheme.blue)
-            Divider().frame(height: 25)
-            botMetric("成功", value: "\(statistics.successes)", color: HarvestTheme.green)
-            Divider().frame(height: 25)
-            botMetric(
-                "失败",
-                value: "\(statistics.failures + statistics.timeouts)",
-                color: HarvestTheme.coral
-            )
-            Divider().frame(height: 25)
-            botMetric(
-                "成功率",
-                value: "\(Int((statistics.successRate * 100).rounded()))%",
-                color: statistics.successes > 0 ? HarvestTheme.green : Color.secondary
-            )
-        }
-        .padding(.vertical, 5)
-        .overlay(alignment: .top) { Divider().opacity(0.65) }
-        .overlay(alignment: .bottom) { Divider().opacity(0.65) }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func botMetric(_ label: String, value: String, color: Color) -> some View {
-        VStack(spacing: 2) {
-            Text(value)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(color)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
+    private func actionIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 15, weight: .semibold))
+            .frame(width: 36, height: 34)
+            .contentShape(Rectangle())
     }
 }
 

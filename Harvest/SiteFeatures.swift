@@ -446,6 +446,7 @@ final class SitesViewModel: ObservableObject {
     @Published private(set) var filtered: [SiteItem] = []
     private var siteConfigs: [String: [String: Any]] = [:] { didSet { scheduleFilteredSitesRebuild() } }
     @Published var isLoading = true
+    @Published private(set) var automaticLoadError: String?
     @Published private(set) var usingCachedData = false
     @Published private(set) var cachedAt: Date?
     @Published var query = "" {
@@ -705,6 +706,7 @@ final class SitesViewModel: ObservableObject {
         loadInProgress = false
         loadAttemptID = nil
         didRestoreCache = false
+        automaticLoadError = nil
         // Keep an already rendered snapshot visible while the account-scoped
         // cache is looked up again. Only an empty model should show the full
         // page loading state.
@@ -1073,7 +1075,7 @@ final class SitesViewModel: ObservableObject {
             // applied, especially on a cold launch.
             await Task.yield()
             guard self.backgroundRefreshGeneration == generation, !Task.isCancelled else { return }
-            await self.refreshFromNetwork(appState, cached: cached, generation: generation)
+            await self.refreshFromNetwork(appState, cached: cached, generation: generation, showsError: false)
         }
     }
 
@@ -1081,7 +1083,8 @@ final class SitesViewModel: ObservableObject {
         _ appState: AppState,
         cached: Bool,
         generation: Int,
-        deferVisibleUpdate: Bool = false
+        deferVisibleUpdate: Bool = false,
+        showsError: Bool = true
     ) async {
         let performanceInterval = HarvestPerformanceMonitor.shared.begin(.sitesLoad)
         defer { performanceInterval.end() }
@@ -1130,6 +1133,7 @@ final class SitesViewModel: ObservableObject {
                 loadedSites = refreshedSites
             }
             if let loadedSites {
+                if automaticLoadError != nil { automaticLoadError = nil }
                 if !deferVisibleUpdate {
                     // Background and explicit non-pull loads still publish the
                     // site endpoint immediately; only pull-to-refresh delays it.
@@ -1200,7 +1204,14 @@ final class SitesViewModel: ObservableObject {
                 return
             }
             refreshLog("请求站点失败：\(error.localizedDescription)")
-            if !usingCachedData { appState.presentedError = error.localizedDescription }
+            if !showsError {
+                recordAppLog(.warning, "自动刷新站点失败：\(error.localizedDescription)")
+                if sites.isEmpty, automaticLoadError != error.localizedDescription {
+                    automaticLoadError = error.localizedDescription
+                }
+            } else if !usingCachedData {
+                appState.presentedError = error.localizedDescription
+            }
         }
 
         var loadedConfigs: [[String: Any]]?
@@ -2044,21 +2055,7 @@ struct SitesView: View {
                     isRunningGlobalAction: isRunningGlobalAction
                 )
                 Group {
-                    // Keep cached rows visible while a background refresh is in flight.
-                    // A transient refresh must not replace an already usable site list
-                    // with a full-page spinner.
-                    if model.isLoading && model.sites.isEmpty { LoadingState() }
-                    else if model.filtered.isEmpty {
-                        EmptyState(
-                            icon: "globe.badge.chevron.backward",
-                            title: model.sites.isEmpty ? "还没有站点" : "没有匹配站点",
-                            detail: model.sites.isEmpty ? "添加站点后可同步流量、签到和辅种状态" : "调整搜索或筛选条件后再试",
-                            actionTitle: model.sites.isEmpty ? "添加站点" : "清除筛选"
-                        ) {
-                            if model.sites.isEmpty { showAdd = true }
-                            else { model.resetFilters() }
-                        }
-                    } else {
+                    if !model.filtered.isEmpty {
                         SiteListSummaryBar(
                             visibleCount: model.filtered.count,
                             totalCount: model.sites.count,
@@ -2069,64 +2066,9 @@ struct SitesView: View {
                             showPendingSignInSites: model.showPendingSignInSites,
                             showUnreadSites: model.showUnreadSites
                         )
-                        List {
-                            ForEach(visibleSites) { site in
-                                SiteRow(
-                                    site: site,
-                                    privacy: appState.privacyMode,
-                                    iconCandidates: model.logoCandidates(for: site, appState: appState),
-                                    milestone: model.milestone(for: site),
-                                    levelColor: model.levelColor(for: site),
-                                    isRefreshing: model.isRefreshing(site),
-                                    onOpenDetails: { selectedSite = site },
-                                    onOpenBrowser: { openBrowser(for: site) },
-                                    onOpenExternalBrowser: { openExternalBrowser(for: site) },
-                                    onOpenLevel: { levelSite = site },
-                                    onOpenSignIn: { signInSite = site },
-                                    onEditCredentials: { editingSite = site },
-                                    onRetry: {
-                                        Task { await model.operate(appState, site: site, path: APIPath.siteStatus) }
-                                    }
-                                )
-                                .contextMenu { SiteActions(site: site, model: model) }
-                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                    Button { Task { await model.operate(appState, site: site, path: APIPath.siteSign) } } label: { Label("签到", systemImage: "checkmark.seal") }.tint(HarvestTheme.green)
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button { editingSite = site } label: { Label("编辑", systemImage: "pencil") }.tint(HarvestTheme.amber)
-                                    Button { Task { await model.operate(appState, site: site, path: APIPath.siteStatus) } } label: { Label("刷新", systemImage: "arrow.clockwise") }.tint(HarvestTheme.blue)
-                                    Button(role: .destructive) { deletingSite = site } label: { Label("删除", systemImage: "trash") }
-                                }
-                                .onAppear {
-                                    guard site.id == visibleSites.last?.id else { return }
-                                    loadMoreSites()
-                                }
-                                .listRowInsets(EdgeInsets())
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                            }
-                            if visibleSiteLimit < model.filtered.count {
-                                Color.clear
-                                    .frame(height: 1)
-                                    .listRowInsets(EdgeInsets())
-                                    .listRowSeparator(.hidden)
-                                    .listRowBackground(Color.clear)
-                                    .onAppear { loadMoreSites() }
-                            }
-                        }
-                        .listStyle(.plain)
-                        .listRowSpacing(0)
-                        .contentMargins(.top, 5, for: .scrollContent)
-                        .contentMargins(.bottom, 0, for: .scrollContent)
-                        .scrollDismissesKeyboard(.immediately)
-                        .scrollContentBackground(.hidden)
-                        .background(Color(uiColor: .systemGroupedBackground))
-                        .environment(
-                            \.harvestFlowEffectsPaused,
-                            parentFlowEffectsPaused || model.isPullRefreshSettling
-                        )
-                        .refreshable { await model.pullToRefresh(appState) }
                     }
+                    // Keep the same scroll container when a refresh replaces the empty state with rows.
+                    siteList
                 }
             } else {
                 TelegramSitesSection()
@@ -2232,6 +2174,95 @@ struct SitesView: View {
                 Task { await model.operate(appState, site: site, path: APIPath.siteRepeat) }
             }
             Button("取消", role: .cancel) { repeatingSite = nil }
+        }
+    }
+
+    private var siteList: some View {
+        List {
+            if model.filtered.isEmpty {
+                emptySiteListContent
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(visibleSites) { site in
+                SiteRow(
+                    site: site,
+                    privacy: appState.privacyMode,
+                    iconCandidates: model.logoCandidates(for: site, appState: appState),
+                    milestone: model.milestone(for: site),
+                    levelColor: model.levelColor(for: site),
+                    isRefreshing: model.isRefreshing(site),
+                    onOpenDetails: { selectedSite = site },
+                    onOpenBrowser: { openBrowser(for: site) },
+                    onOpenExternalBrowser: { openExternalBrowser(for: site) },
+                    onOpenLevel: { levelSite = site },
+                    onOpenSignIn: { signInSite = site },
+                    onEditCredentials: { editingSite = site },
+                    onRetry: {
+                        Task { await model.operate(appState, site: site, path: APIPath.siteStatus) }
+                    }
+                )
+                .contextMenu { SiteActions(site: site, model: model) }
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    Button { Task { await model.operate(appState, site: site, path: APIPath.siteSign) } } label: { Label("签到", systemImage: "checkmark.seal") }.tint(HarvestTheme.green)
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button { editingSite = site } label: { Label("编辑", systemImage: "pencil") }.tint(HarvestTheme.amber)
+                    Button { Task { await model.operate(appState, site: site, path: APIPath.siteStatus) } } label: { Label("刷新", systemImage: "arrow.clockwise") }.tint(HarvestTheme.blue)
+                    Button(role: .destructive) { deletingSite = site } label: { Label("删除", systemImage: "trash") }
+                }
+                .onAppear {
+                    guard site.id == visibleSites.last?.id else { return }
+                    loadMoreSites()
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+            if visibleSiteLimit < model.filtered.count {
+                Color.clear
+                    .frame(height: 1)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .onAppear { loadMoreSites() }
+            }
+        }
+        .listStyle(.plain)
+        .scrollBounceBehavior(.always)
+        .listRowSpacing(0)
+        .contentMargins(.top, 5, for: .scrollContent)
+        .contentMargins(.bottom, 0, for: .scrollContent)
+        .scrollDismissesKeyboard(.immediately)
+        .scrollContentBackground(.hidden)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .environment(
+            \.harvestFlowEffectsPaused,
+            parentFlowEffectsPaused || model.isPullRefreshSettling
+        )
+        .refreshable { await model.pullToRefresh(appState) }
+    }
+
+    @ViewBuilder private var emptySiteListContent: some View {
+        if model.isLoading && model.sites.isEmpty {
+            LoadingState()
+        } else if model.sites.isEmpty, let error = model.automaticLoadError {
+            EmptyState(
+                icon: "wifi.exclamationmark",
+                title: "站点暂时无法同步",
+                detail: "\(error)\n下拉刷新"
+            )
+        } else {
+            EmptyState(
+                icon: "globe.badge.chevron.backward",
+                title: model.sites.isEmpty ? "还没有站点" : "没有匹配站点",
+                detail: model.sites.isEmpty ? "添加站点后可同步流量、签到和辅种状态" : "调整搜索或筛选条件后再试",
+                actionTitle: model.sites.isEmpty ? "添加站点" : "清除筛选"
+            ) {
+                if model.sites.isEmpty { showAdd = true }
+                else { model.resetFilters() }
+            }
         }
     }
 
@@ -4233,11 +4264,7 @@ struct SiteRow: View {
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 7)
-        .background(Color.primary.opacity(0.022), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.primary.opacity(0.065), lineWidth: 0.75)
-        }
+        .harvestSiteCardPanel()
     }
 
     private var activitySection: some View {
@@ -4252,11 +4279,7 @@ struct SiteRow: View {
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 7)
-        .background(Color.primary.opacity(0.022), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.primary.opacity(0.065), lineWidth: 0.75)
-        }
+        .harvestSiteCardPanel()
     }
 
     @ViewBuilder
@@ -4520,7 +4543,7 @@ private struct SiteTrafficMetric: View {
     }
 }
 
-private struct SiteCardMetric: View {
+struct SiteCardMetric: View {
     let icon: String
     let label: String
     let value: String
