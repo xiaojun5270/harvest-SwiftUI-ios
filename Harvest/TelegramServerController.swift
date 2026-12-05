@@ -380,9 +380,19 @@ final class TelegramSessionController: ObservableObject {
     func history(for id: UUID) -> [TelegramCheckinHistory] { history.filter { $0.botID == id } }
 
     func fetchBotAvatar(_ bot: TelegramCheckinBot, identity: String) async -> UIImage? {
-        guard let api, let serverID = bot.serverID else { return nil }
+        guard let serverID = bot.serverID else { return nil }
+        return await fetchAvatar(path: "bots/\(serverID)/avatar", identity: identity)
+    }
+
+    func fetchDiscoveredBotAvatar(_ bot: TelegramDiscoveredBot, identity: String) async -> UIImage? {
+        guard let path = bot.avatarPath else { return nil }
+        return await fetchAvatar(path: path, identity: identity)
+    }
+
+    private func fetchAvatar(path: String, identity: String) async -> UIImage? {
+        guard let api else { return nil }
         let id = configurationID
-        guard let data = try? await api.raw("bots/\(serverID)/avatar", accepts: "image/jpeg"),
+        guard let data = try? await api.raw(path, accepts: "image/jpeg"),
               configurationID == id, !Task.isCancelled else { return nil }
         return await RemoteImageDataCache.shared.storeTelegramBotAvatar(data, for: identity)
     }

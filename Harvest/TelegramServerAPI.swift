@@ -96,6 +96,18 @@ struct TelegramServerAPI: Equatable, Sendable {
     }()
 }
 
+struct TelegramDiscoveredBot: Identifiable, Equatable, Decodable {
+    let peer_id: Int64
+    let name: String
+    let username: String
+    let avatar_id: Int64?
+
+    var id: Int64 { peer_id }
+    var avatarPath: String? {
+        avatar_id.map { "telegram/bots/\(peer_id)/avatar/\($0)" }
+    }
+}
+
 struct TelegramServerBot: Codable {
     var id: Int?
     var name: String

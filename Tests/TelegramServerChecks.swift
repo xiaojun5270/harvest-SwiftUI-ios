@@ -9,6 +9,14 @@ struct TelegramServerChecks {
         precondition(routedAPI.address == "https://example.test/tg")
         precondition((try? TelegramServerAPI(address: "https://someone@example.test", token: "sample-token")) == nil)
 
+        let discoveryJSON = """
+        [{"peer_id":5500000001,"name":"示例","username":"example_bot","avatar_id":9223372036854775801},
+         {"peer_id":2,"name":"旧接口","username":"legacy_bot"}]
+        """
+        let discovered = try JSONDecoder().decode([TelegramDiscoveredBot].self, from: Data(discoveryJSON.utf8))
+        precondition(discovered[0].avatarPath == "telegram/bots/5500000001/avatar/9223372036854775801")
+        precondition(discovered[1].avatarPath == nil)
+
         let botJSON = """
         {"id":4,"name":"示例","username":"example_bot","commands":["/start","签到"],"enabled":true,
          "schedule":"08:00","weekdays":[1,7],"success_keywords":[],"failure_keywords":[],"press_panel":true,

@@ -242,14 +242,6 @@ struct TelegramCheckinCounter: Codable, Equatable {
     }
 }
 
-struct TelegramDiscoveredBot: Identifiable, Equatable, Decodable {
-    let peer_id: Int64
-    let name: String
-    let username: String
-
-    var id: Int64 { peer_id }
-}
-
 struct TelegramBotsPanel: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.openURL) private var openURL
@@ -594,12 +586,7 @@ private struct TelegramBotDiscoverySheet: View {
                     List(filteredBots) { bot in
                         Button { toggle(bot) } label: {
                             HStack(spacing: 11) {
-                                ZStack {
-                                    Circle().fill(HarvestTheme.blue.opacity(0.12))
-                                    Image(systemName: "paperplane.fill")
-                                        .foregroundStyle(HarvestTheme.blue)
-                                }
-                                .frame(width: 38, height: 38)
+                                TelegramDiscoveredBotAvatar(bot: bot, controller: controller)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(bot.name)
                                         .font(.subheadline.weight(.semibold))
@@ -682,6 +669,44 @@ private struct TelegramBotDiscoverySheet: View {
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct TelegramDiscoveredBotAvatar: View {
+    let bot: TelegramDiscoveredBot
+    let controller: TelegramSessionController
+    @State private var avatar: UIImage?
+
+    var body: some View {
+        let identity = bot.avatarPath.map { "\(controller.serverAddress)|\($0)" }
+        ZStack {
+            if let avatar {
+                Image(uiImage: avatar)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Circle().fill(HarvestTheme.blue.opacity(0.12))
+                Image(systemName: "paperplane.fill")
+                    .foregroundStyle(HarvestTheme.blue)
+            }
+        }
+        .frame(width: 38, height: 38)
+        .clipShape(Circle())
+        .accessibilityHidden(true)
+        .task(id: identity) {
+            guard let identity else {
+                avatar = nil
+                return
+            }
+            let cached = await RemoteImageDataCache.shared.telegramBotAvatar(for: identity)
+            guard !Task.isCancelled else { return }
+            avatar = cached
+            if cached == nil,
+               let image = await controller.fetchDiscoveredBotAvatar(bot, identity: identity),
+               !Task.isCancelled {
+                avatar = image
+            }
         }
     }
 }
