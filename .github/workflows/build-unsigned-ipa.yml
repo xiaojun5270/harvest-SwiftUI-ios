@@ -45,14 +45,14 @@ jobs:
             -o "$RUNNER_TEMP/harvest-ai-answer-checks"
           "$RUNNER_TEMP/harvest-ai-answer-checks"
 
-      - name: Check Telegram daily scheduling
+      - name: Check Telegram service API contract
         run: |
           set -euo pipefail
           swiftc -parse-as-library \
-            Harvest/TelegramCheckinSchedulePolicy.swift \
-            Tests/TelegramCheckinScheduleChecks.swift \
-            -o "$RUNNER_TEMP/harvest-telegram-schedule-checks"
-          "$RUNNER_TEMP/harvest-telegram-schedule-checks"
+            Harvest/TelegramServerAPI.swift \
+            Tests/TelegramServerChecks.swift \
+            -o "$RUNNER_TEMP/harvest-telegram-server-checks"
+          "$RUNNER_TEMP/harvest-telegram-server-checks"
 
       - name: Check foreground data recovery
         run: |

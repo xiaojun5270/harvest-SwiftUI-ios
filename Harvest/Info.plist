@@ -2,14 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>BGTaskSchedulerPermittedIdentifiers</key>
-    <array>
-        <string>com.ptools.harvest.telegram-checkin</string>
-    </array>
-    <key>UIBackgroundModes</key>
-    <array>
-        <string>fetch</string>
-    </array>
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
@@ -38,7 +30,7 @@
         <true/>
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>用于连接局域网中的 Harvest 服务和 Telegram 代理。</string>
+    <string>用于连接局域网中的 Harvest 和 TG 签到服务。</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>用于保存仪表盘和站点数据截图。</string>
     <key>UIApplicationSceneManifest</key>

@@ -1974,13 +1974,10 @@ private struct SitesHeaderPressStyle: ButtonStyle {
 }
 
 private struct TelegramSitesSection: View {
-    @EnvironmentObject private var appState: AppState
     @StateObject private var controller = TelegramSessionController.shared
-    @StateObject private var store = TelegramCheckinStore.shared
 
     var body: some View {
-        TelegramBotsPanel(controller: controller, store: store)
-            .onAppear { controller.configureNotificationForwarding(appState) }
+        TelegramBotsPanel(controller: controller)
     }
 }
 

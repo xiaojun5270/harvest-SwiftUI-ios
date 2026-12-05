@@ -2,8 +2,9 @@ import SwiftUI
 
 struct TelegramBotHistorySheet: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject var controller: TelegramSessionController
     let bot: TelegramCheckinBot
-    let records: [TelegramCheckinHistory]
+    private var records: [TelegramCheckinHistory] { controller.history(for: bot.id) }
 
     var body: some View {
         NavigationStack {

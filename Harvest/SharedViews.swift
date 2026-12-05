@@ -340,10 +340,9 @@ actor RemoteImageDataCache {
         return image
     }
 
-    func storeTelegramBotAvatar(at url: URL, for identity: String) -> UIImage? {
+    func storeTelegramBotAvatar(_ data: Data, for identity: String) -> UIImage? {
         let key = "telegram-bot-avatar|\(identity)"
-        guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
-              data.count <= 1_024 * 1_024,
+        guard data.count <= 1_024 * 1_024,
               let image = decodedRemoteDisplayImage(data, maximumPixelSize: 160) else { return nil }
         storePersistentData(data, for: key)
         RemoteDecodedImageCache.shared.insert(image, for: key)
