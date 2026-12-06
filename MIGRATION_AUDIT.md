@@ -1,6 +1,6 @@
 # iOS Native Migration Audit
 
-Audit date: 2026-12-02
+Audit date: 2026-12-06
 
 Reference: the Flutter implementation in the parent repository and its active
 UI/service call sites.
@@ -18,6 +18,13 @@ routes, inactive feature constants, or alternate trailing-slash forms.
 The confirmed gaps found in the latest comparison have been implemented below.
 An authoritative 1:1 result still requires an Xcode 26 build, API integration
 pass, and device testing against a reachable Harvest server.
+
+## 2026-12-06 原生同步
+
+- 对比 Flutter `c90ac389` → `f969ef40` 的 5 个提交。
+- 站点筛选新增架构多选，读取后端站点配置的 `structure` 字段，并与已有筛选条件一起生效。
+- 站点编辑同步 9 个字段的复制和清空快捷操作。复制内容只保存在本机剪贴板，5 分钟后过期。
+- App 和两个 Safari 扩展统一为 `2026.1205.01+304`。本次 Flutter 的 Android 构建号修正和 macOS Intel 重新签名属于对应平台的发布流程。
 
 ## 2026-12-02 原生同步
 

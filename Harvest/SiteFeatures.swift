@@ -413,6 +413,7 @@ private enum SiteFilterStorageKey {
     static let selectedTags = "site.filter.selectedTags"
     static let activeTags = "site.filter.activeTags"
     static let selectedTypes = "site.filter.selectedTypes"
+    static let selectedStructures = "site.filter.selectedStructures"
     static let selectedUsername = "site.filter.selectedUsername"
     static let selectedEmail = "site.filter.selectedEmail"
     static let sortField = "site.filter.sortField"
@@ -501,6 +502,12 @@ final class SitesViewModel: ObservableObject {
             rebuildFilteredSites()
         }
     }
+    @Published var selectedStructures: Set<String> = [] {
+        didSet {
+            UserDefaults.standard.set(selectedStructures.sorted(), forKey: SiteFilterStorageKey.selectedStructures)
+            rebuildFilteredSites()
+        }
+    }
     @Published var selectedUsername = "" {
         didSet {
             UserDefaults.standard.set(selectedUsername, forKey: SiteFilterStorageKey.selectedUsername)
@@ -549,6 +556,7 @@ final class SitesViewModel: ObservableObject {
         activeTags = Set(defaults.stringArray(forKey: SiteFilterStorageKey.activeTags) ?? [])
             .intersection(selectedTags)
         selectedTypes = Set(defaults.stringArray(forKey: SiteFilterStorageKey.selectedTypes) ?? [])
+        selectedStructures = Set(defaults.stringArray(forKey: SiteFilterStorageKey.selectedStructures) ?? [])
         selectedUsername = defaults.string(forKey: SiteFilterStorageKey.selectedUsername) ?? ""
         selectedEmail = defaults.string(forKey: SiteFilterStorageKey.selectedEmail) ?? ""
         ascending = defaults.object(forKey: SiteFilterStorageKey.ascending) == nil
@@ -622,6 +630,9 @@ final class SitesViewModel: ObservableObject {
             }
             if !activeTags.isEmpty && activeTags.isDisjoint(with: site.tags) { return false }
             if !selectedTypes.isEmpty && !selectedTypes.contains(resolvedSiteType(for: site)) { return false }
+            if !selectedStructures.isEmpty && !selectedStructures.contains(resolvedSiteStructure(for: site)) {
+                return false
+            }
             if !selectedUsername.isEmpty
                 && normalizedSiteIdentity(site.username) != normalizedSiteIdentity(selectedUsername) { return false }
             if !selectedEmail.isEmpty
@@ -658,6 +669,15 @@ final class SitesViewModel: ObservableObject {
 
     var availableTags: [String] { Array(Set(sites.flatMap(\.tags))).filter { !$0.isEmpty }.sorted() }
     var availableTypes: [String] { Array(Set(sites.map { resolvedSiteType(for: $0) })).filter { !$0.isEmpty }.sorted() }
+    var structureFilterOptions: [String] {
+        let configured = siteConfigs.values.compactMap {
+            ($0["structure"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let names = configured + sites.map { resolvedSiteStructure(for: $0) }
+        return Set(names.filter { !$0.isEmpty }).union(selectedStructures).sorted {
+            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+        }
+    }
     var availableUsernames: [String] {
         Array(Set(sites.map { $0.username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }))
             .filter { !$0.isEmpty }
@@ -677,6 +697,7 @@ final class SitesViewModel: ObservableObject {
         if condition != .all { count += 1 }
         count += activeTags.count
         count += selectedTypes.count
+        count += selectedStructures.count
         if !selectedUsername.isEmpty { count += 1 }
         if !selectedEmail.isEmpty { count += 1 }
         return count
@@ -755,6 +776,7 @@ final class SitesViewModel: ObservableObject {
         activeTags = []
         selectedTags = []
         selectedTypes = []
+        selectedStructures = []
         selectedUsername = ""
         selectedEmail = ""
         let defaults = UserDefaults.standard
@@ -763,6 +785,7 @@ final class SitesViewModel: ObservableObject {
         defaults.removeObject(forKey: SiteFilterStorageKey.selectedTags)
         defaults.removeObject(forKey: SiteFilterStorageKey.activeTags)
         defaults.removeObject(forKey: SiteFilterStorageKey.selectedTypes)
+        defaults.removeObject(forKey: SiteFilterStorageKey.selectedStructures)
         defaults.removeObject(forKey: SiteFilterStorageKey.selectedUsername)
         defaults.removeObject(forKey: SiteFilterStorageKey.selectedEmail)
     }
@@ -810,6 +833,7 @@ final class SitesViewModel: ObservableObject {
         activeTags = []
         selectedTags = []
         selectedTypes = []
+        selectedStructures = []
         selectedUsername = ""
         selectedEmail = ""
     }
@@ -1588,6 +1612,7 @@ final class SitesViewModel: ObservableObject {
             "status": [statusDate: status]
         ]
         if site.signed { row["sign_info"] = [isoDayKey(): ["signed": true]] }
+        if let structure = site.raw["structure"] as? String { row["structure"] = structure }
         return row
     }
 
@@ -1636,6 +1661,11 @@ final class SitesViewModel: ObservableObject {
 
     private func resolvedSiteType(for site: SiteItem) -> String {
         config(for: site)?.string("type", "site_type", "siteType") ?? site.siteType
+    }
+
+    private func resolvedSiteStructure(for site: SiteItem) -> String {
+        let structure = (config(for: site)?["structure"] as? String) ?? (site.raw["structure"] as? String) ?? ""
+        return structure.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func logoCandidates(for site: SiteItem, appState: AppState) -> [RemoteImageCandidate] {
@@ -3018,6 +3048,7 @@ struct SiteFilterSheet: View {
                         }
                     }
                 }
+                structureFilterSection
                 Section("身份") {
                     filterPicker("用户名", selection: $model.selectedUsername, values: model.availableUsernames, masksValues: true)
                     filterPicker("邮箱", selection: $model.selectedEmail, values: model.availableEmails, masksValues: true)
@@ -3032,6 +3063,38 @@ struct SiteFilterSheet: View {
                         dismiss()
                     }
                         .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var structureFilterSection: some View {
+        let structures = model.structureFilterOptions
+        if !structures.isEmpty {
+            Section("站点架构") {
+                LazyVGrid(
+                    columns: [GridItem(.flexible()), GridItem(.flexible())],
+                    spacing: HarvestDesignSystem.Spacing.xs
+                ) {
+                    HarvestSelectionChip(
+                        title: "全部", isSelected: model.selectedStructures.isEmpty, color: HarvestTheme.teal
+                    ) {
+                        model.selectedStructures.removeAll()
+                    }
+                    ForEach(structures, id: \.self) { structure in
+                        HarvestSelectionChip(
+                            title: structure,
+                            isSelected: model.selectedStructures.contains(structure),
+                            color: HarvestTheme.teal
+                        ) {
+                            if model.selectedStructures.contains(structure) {
+                                model.selectedStructures.remove(structure)
+                            } else {
+                                model.selectedStructures.insert(structure)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -8940,19 +9003,19 @@ struct SiteEditorSheet: View {
                     editorField("自定义镜像地址（可选）", text: $url, keyboardType: .URL, isURL: true)
                 }
                 Section("登录凭据") {
-                    editorField("用户 ID（可选）", text: $userID, isURL: true)
-                    editorField("用户名（可选）", text: $username, isURL: true)
+                    editorField("用户 ID（可选）", text: $userID, isURL: true, showsActions: true)
+                    editorField("用户名（可选）", text: $username, isURL: true, showsActions: true)
                     editorTextEditor("Cookie", text: $cookie, minHeight: 56)
-                    editorField("User-Agent（可选）", text: $userAgent, isURL: true)
-                    editorField("邮箱（可选）", text: $email, keyboardType: .emailAddress, isURL: true)
-                    editorField("Passkey（可选）", text: $passkey, isURL: true)
-                    editorField("Authkey（可选）", text: $authkey, isURL: true)
+                    editorField("User-Agent（可选）", text: $userAgent, isURL: true, showsActions: true)
+                    editorField("邮箱（可选）", text: $email, keyboardType: .emailAddress, isURL: true, showsActions: true)
+                    editorField("Passkey（可选）", text: $passkey, isURL: true, showsActions: true)
+                    editorField("Authkey（可选）", text: $authkey, isURL: true, showsActions: true)
                     editorTextEditor("LocalStorage JSON（可选）", text: $localStorage, minHeight: 72, monospaced: true)
                 }
                 Section("地址与标签") {
                     editorField("RSS 地址（可选）", text: $rss, keyboardType: .URL, isURL: true)
                     editorField("种子页地址（可选）", text: $torrentsURL, keyboardType: .URL, isURL: true)
-                    editorField("代理地址（可选）", text: $proxy, keyboardType: .URL, isURL: true)
+                    editorField("代理地址（可选）", text: $proxy, keyboardType: .URL, isURL: true, showsActions: true)
                     editorField("标签（使用逗号分隔）", text: $tags)
                 }
                 Section("同步能力") {
@@ -9161,12 +9224,11 @@ struct SiteEditorSheet: View {
         _ title: String,
         text: Binding<String>,
         keyboardType: UIKeyboardType = .default,
-        isURL: Bool = false
+        isURL: Bool = false,
+        showsActions: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+            editorFieldHeader(title, text: text, showsActions: showsActions)
             TextField("", text: text)
                 .textInputAutocapitalization(isURL ? .never : .sentences)
                 .autocorrectionDisabled(isURL)
@@ -9185,10 +9247,9 @@ struct SiteEditorSheet: View {
         monospaced: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+            editorFieldHeader(title, text: text, showsActions: true)
             TextEditor(text: text)
+                .accessibilityLabel(title)
                 .font(monospaced ? .system(.caption, design: .monospaced) : .body)
                 .frame(height: minHeight)
                 .scrollContentBackground(.hidden)
@@ -9204,6 +9265,39 @@ struct SiteEditorSheet: View {
         }
         .padding(.vertical, 2)
         .listRowInsets(compactEditorInsets)
+    }
+
+    private func editorFieldHeader(_ title: String, text: Binding<String>, showsActions: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            if showsActions {
+                Spacer(minLength: 4)
+                Button {
+                    copyPrivateText(text.wrappedValue)
+                    appState.presentManualTaskResult("已复制到剪贴板")
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .frame(width: 40, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("复制\(title)")
+                .disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button {
+                    text.wrappedValue = ""
+                } label: {
+                    Image(systemName: "xmark.circle")
+                        .frame(width: 40, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("清空\(title)")
+                .disabled(text.wrappedValue.isEmpty)
+            }
+        }
+        .font(.caption.weight(.semibold))
+        .buttonStyle(.borderless)
     }
 
     private var filteredAvailableSites: [String] {
