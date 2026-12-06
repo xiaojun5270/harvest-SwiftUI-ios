@@ -1813,7 +1813,6 @@ private enum SitesContentSection: String, CaseIterable, Identifiable {
 private struct SitesPageHeader: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var section: SitesContentSection
-    let accent: Color
     let unreadCount: Int
     let showsAppUpdate: Bool
     let openAppUpdate: () -> Void
@@ -1859,7 +1858,7 @@ private struct SitesPageHeader: View {
     }
 
     private var sectionPicker: some View {
-        SitesSectionPicker(section: $section, accent: accent)
+        SitesSectionPicker(section: $section)
     }
 
     private var shortcuts: some View {
@@ -1911,27 +1910,40 @@ private struct SitesSectionPicker: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Namespace private var indicator
     @Binding var section: SitesContentSection
-    let accent: Color
 
     var body: some View {
-        Group {
-            if #available(iOS 26.0, *) {
-                GlassEffectContainer(spacing: 8) { sectionButtons }
-            } else {
-                sectionButtons
+        HStack(spacing: 0) {
+            ForEach(SitesContentSection.allCases) { item in
+                sectionButton(item)
+                    .matchedGeometryEffect(id: item.id, in: indicator)
             }
         }
-        .harvestGlassSurface(cornerRadius: 22)
+        .background {
+            selectionIndicator
+                .padding(3)
+                .matchedGeometryEffect(id: section.id, in: indicator, isSource: false)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: HarvestDesignSystem.Layout.hairline)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.83), value: section)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("站点页面切换")
     }
 
-    private var sectionButtons: some View {
-        HStack(spacing: 0) {
-            ForEach(SitesContentSection.allCases) { item in
-                sectionButton(item)
-            }
+    @ViewBuilder private var selectionIndicator: some View {
+        if #available(iOS 26.0, *) {
+            Capsule()
+                .fill(Color.primary.opacity(0.08))
+                .glassEffect(.regular, in: Capsule())
+        } else {
+            Capsule().fill(Color.primary.opacity(0.12))
         }
     }
 
@@ -1944,38 +1956,19 @@ private struct SitesSectionPicker: View {
             HStack(spacing: 4) {
                 if !dynamicTypeSize.isAccessibilitySize {
                     Image(systemName: item.icon)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(isSelected ? accent : Color.secondary)
+                        .font(.footnote.weight(.semibold))
                         .accessibilityHidden(true)
                 }
                 Text(item.rawValue)
-                    .font(.footnote.weight(.semibold))
+                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
             }
-            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+            .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.78))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 6)
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(SitesHeaderPressStyle())
-        .background {
-            if isSelected {
-                if #available(iOS 26.0, *) {
-                    Color.clear
-                        .glassEffect(.regular.tint(accent.opacity(0.24)), in: Capsule())
-                        .glassEffectID(item.id, in: indicator)
-                        .padding(3)
-                        .allowsHitTesting(false)
-                } else {
-                    Capsule()
-                        .fill(accent.opacity(0.17))
-                        .padding(3)
-                        .matchedGeometryEffect(id: "selectedSection", in: indicator)
-                        .transition(.identity)
-                        .allowsHitTesting(false)
-                }
-            }
-        }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -2051,7 +2044,6 @@ struct SitesView: View {
         VStack(spacing: 0) {
             SitesPageHeader(
                 section: $selectedSection,
-                accent: appState.accent.color,
                 unreadCount: appState.unreadNoticeCount,
                 showsAppUpdate: showsAppUpdate,
                 openAppUpdate: openAppUpdate,
