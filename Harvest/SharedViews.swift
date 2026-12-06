@@ -1930,7 +1930,8 @@ struct MainShellView: View {
     @State private var showingSettings = false
     @State private var showingNotices = false
     @State private var showingAppUpdate = false
-    @State private var availableAppUpdate: String?
+    @AppStorage(appUpdateAvailableVersionKey) private var availableAppUpdate = ""
+    @AppStorage(appUpdateIgnoredVersionKey) private var ignoredAppUpdate = ""
     @State private var handledNoticePresentation = 0
     @State private var selectedTab = 2
     @State private var lastNonSearchTab = 2
@@ -1938,6 +1939,22 @@ struct MainShellView: View {
 
     private var showsNewsTab: Bool {
         appState.mediaTMDBEnabled || appState.mediaDoubanEnabled
+    }
+
+    private var hasAppUpdate: Bool {
+        guard appState.isAuthenticated, availableAppUpdate != ignoredAppUpdate,
+              let latest = AppReleaseVersion(availableAppUpdate),
+              let current = AppReleaseVersion(appUpdateCurrentVersion()) else { return false }
+        return latest > current
+    }
+
+    private func refreshAppUpdateBadge() async {
+        do {
+            _ = try await loadNativeAppReleases()
+        } catch {
+            guard !isRequestCancellation(error) else { return }
+            recordAppLog(.warning, "自动检查 App 更新失败：\(error.localizedDescription)")
+        }
     }
 
     private var showsAdminTabs: Bool {
@@ -1982,7 +1999,7 @@ struct MainShellView: View {
         }
         .task(id: appState.sessionGeneration) {
             guard showsAdminTabs, !appState.baseURL.isEmpty else { return }
-            await SitesViewModel.preloadFastSnapshot(for: appState.baseURL)
+            await SitesViewModel.preloadFastSnapshot(for: appState.sessionCacheScope)
         }
         .task(id: appState.isAuthenticated) {
             guard appState.isAuthenticated else { return }
@@ -1997,22 +2014,14 @@ struct MainShellView: View {
             }
         }
         .task(id: appState.isAuthenticated) {
-            guard appState.isAuthenticated else {
-                availableAppUpdate = nil
-                return
-            }
-            let version = await availableAppUpdateVersion(appState)
-            guard !Task.isCancelled else { return }
-            availableAppUpdate = version
-            guard let version, !isAppUpdateVersionIgnored(version) else { return }
-            try? await Task.sleep(for: .milliseconds(700))
-            guard !Task.isCancelled, !showingSettings, !showingNotices else { return }
-            showingAppUpdate = true
+            guard appState.isAuthenticated else { return }
+            await refreshAppUpdateBadge()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 appState.requestAutomaticRefresh()
                 Task { await appState.refreshNoticeState() }
+                if appState.isAuthenticated { Task { await refreshAppUpdateBadge() } }
             }
         }
         .onChange(of: appState.noticePresentationGeneration) { _, _ in
@@ -2068,7 +2077,7 @@ struct MainShellView: View {
         ToolbarItemGroup(placement: .topBarTrailing) {
             CurrentScreenShareButton()
                 .environmentObject(appState)
-            if availableAppUpdate != nil {
+            if hasAppUpdate {
                 Button {
                     showingAppUpdate = true
                 } label: {
@@ -2105,7 +2114,7 @@ struct MainShellView: View {
 
     private var sitesTabContent: some View {
         SitesView(
-            showsAppUpdate: availableAppUpdate != nil,
+            showsAppUpdate: hasAppUpdate,
             openAppUpdate: { showingAppUpdate = true },
             openNotices: { showingNotices = true },
             openSettings: { showingSettings = true }

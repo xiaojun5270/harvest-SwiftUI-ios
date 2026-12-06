@@ -1085,6 +1085,7 @@ struct SettingsView: View {
     @State private var accountAuthorizationDate: String?
     @State private var didCopyServer = false
     @State private var navigationPath = NavigationPath()
+    @State private var showAppUpdates = false
     private let compactColumns = [
         GridItem(.flexible(), spacing: 8),
         GridItem(.flexible(), spacing: 8)
@@ -1153,11 +1154,30 @@ struct SettingsView: View {
                             .minimumScaleFactor(0.72)
                     }
                     .font(.subheadline)
+                    Button { showAppUpdates = true } label: {
+                        Label("App 更新", systemImage: "arrow.down.app")
+                    }
+                    NavigationLink {
+                        ScrollView {
+                            Text(privacyNoticeText)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(16)
+                                .textSelection(.enabled)
+                        }
+                        .navigationTitle("隐私说明")
+                        .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        Label("隐私说明", systemImage: "hand.raised")
+                    }
                 }
 
                 Section { Button(role: .destructive) { confirmingLogout = true } label: { Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right").frame(maxWidth: .infinity) } }
             }
             .listStyle(.insetGrouped)
+            .sheet(isPresented: $showAppUpdates) {
+                AppUpdatePromptView().environmentObject(appState)
+                    .presentationDetents([.large])
+            }
             .listSectionSpacing(8)
             .environment(\.defaultMinListRowHeight, 38)
             .navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
@@ -1177,6 +1197,21 @@ struct SettingsView: View {
             .confirmationDialog("确定退出当前账号？", isPresented: $confirmingLogout, titleVisibility: .visible) { Button("退出登录", role: .destructive) { dismiss(); appState.logout() } }
             .confirmationDialog("确定重启 Harvest 服务？", isPresented: $confirmingRestart, titleVisibility: .visible) { Button("重启服务", role: .destructive) { Task { _ = await appState.perform(APIPath.serverRestart, method: .get) } } }
         }
+    }
+
+    private var privacyNoticeText: AttributedString {
+        guard let url = Bundle.main.url(forResource: "PRIVACY", withExtension: "md"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return AttributedString("隐私说明暂不可用")
+        }
+        let readable = text.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line in
+                line.hasPrefix("# ") || line.hasPrefix("## ")
+                    ? "**\(line.drop(while: { $0 == "#" || $0 == " " }))**"
+                    : String(line)
+            }
+            .joined(separator: "\n")
+        return markdownAttributedString(readable, inlineOnly: true)
     }
 
     private var profileAndBrandRow: some View {
@@ -1489,7 +1524,7 @@ struct SettingsView: View {
                 SettingsCompactDestinationLabel(title: "备份与迁移", icon: "externaldrive.badge.timemachine", color: HarvestTheme.blue)
             }
             Button { navigationPath.append(SettingsRoute.updateMaintenance) } label: {
-                SettingsCompactDestinationLabel(title: "更新与网络", icon: "arrow.triangle.2.circlepath", color: HarvestTheme.green)
+                SettingsCompactDestinationLabel(title: "后端更新与网络", icon: "arrow.triangle.2.circlepath", color: HarvestTheme.green)
             }
             Button {
                 Task {
@@ -2106,17 +2141,8 @@ struct DataMaintenanceView: View {
     }
 }
 
-struct IOSDownloadLink: Identifiable, Hashable {
-    let label: String
-    let url: URL
-    let sha256: String?
-    var id: String { url.absoluteString }
-}
-
-private let appUpdateServiceURL = "https://repeat.ptools.fun"
-private let appUpdateDownloadPageURL = URL(string: appUpdateServiceURL)!
-private let appUpdateTestFlightURL = URL(string: "https://testflight.apple.com/join/kwLil5xf")!
-private let appUpdateIgnoredVersionKey = "app_upgrade_ignore_version"
+let appUpdateIgnoredVersionKey = "native_app_update_ignored_version"
+let appUpdateAvailableVersionKey = "native_app_update_available_version"
 private let appUpdateUseGithubProxyKey = "app_upgrade_use_github_proxy"
 private let appUpdateGithubProxyKey = "app_upgrade_github_proxy"
 private let appUpdateGithubProxyResultsKey = "app_upgrade_github_proxy_results"
@@ -2158,14 +2184,14 @@ struct DownloadedAppPackage: Identifiable {
 
 private final class AppUpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate {
     private let destination: URL
-    private let expectedSHA256: String?
+    private let expectedSHA256: String
     private let progress: (Int64, Int64) -> Void
     private let completion: (Result<URL, Error>) -> Void
     private var result: Result<URL, Error>?
 
     init(
         destination: URL,
-        expectedSHA256: String?,
+        expectedSHA256: String,
         progress: @escaping (Int64, Int64) -> Void,
         completion: @escaping (Result<URL, Error>) -> Void
     ) {
@@ -2205,16 +2231,14 @@ private final class AppUpdateDownloadDelegate: NSObject, URLSessionDownloadDeleg
                 result = .failure(APIError(statusCode: 0, message: "安装包格式无效"))
                 return
             }
-            if let expectedSHA256 {
-                let actualSHA256 = try fileSHA256(destination)
-                guard actualSHA256 == expectedSHA256 else {
-                    try? FileManager.default.removeItem(at: destination)
-                    result = .failure(APIError(statusCode: 0, message: "安装包 SHA-256 校验失败"))
-                    return
-                }
+            guard try fileSHA256(destination) == expectedSHA256 else {
+                try? FileManager.default.removeItem(at: destination)
+                result = .failure(APIError(statusCode: 0, message: "安装包 SHA-256 校验失败"))
+                return
             }
             result = .success(destination)
         } catch {
+            try? FileManager.default.removeItem(at: destination)
             result = .failure(error)
         }
     }
@@ -2232,8 +2256,7 @@ private final class AppUpdateDownloadDelegate: NSObject, URLSessionDownloadDeleg
 
 @MainActor
 final class AppUpdateViewModel: ObservableObject {
-    @Published var latest: [String: Any] = [:]
-    @Published var versions: [[String: Any]] = []
+    @Published private(set) var versions: [AppRelease] = []
     @Published var isLoading = false
     @Published var isTestingProxy = false
     @Published var isDownloading = false
@@ -2274,31 +2297,26 @@ final class AppUpdateViewModel: ObservableObject {
     }
 
     var currentVersion: String { appUpdateCurrentVersion() }
-    var latestVersion: String { latest.string("version", "tag", "version_name", "name") ?? "" }
-    var latestLinks: [IOSDownloadLink] { iosDownloadLinks(latest) }
+    var latest: AppRelease? { versions.first }
+    var latestVersion: String { latest?.version.label ?? "" }
     var hasNewVersion: Bool {
-        !latestVersion.isEmpty && hasIOSAppPackage(latest) && compareAppVersions(latestVersion, currentVersion) > 0
+        guard let latest, let current = AppReleaseVersion(currentVersion) else { return false }
+        return latest.version > current
     }
     var isLatestIgnored: Bool {
         isAppUpdateVersionIgnored(latestVersion)
     }
 
-    func load(_ appState: AppState, includeHistory: Bool = true) async {
+    func load(force: Bool = false) async {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = ""
         defer { isLoading = false }
         do {
-            latest = jsonPayloadDictionary(try await appUpdateRequest(APIPath.appVersionLatest, appState: appState)) ?? [:]
+            versions = try await loadNativeAppReleases(force: force)
         } catch {
-            errorMessage = "获取 APP 最新版本失败：\(error.localizedDescription)"
-        }
-        guard includeHistory else { return }
-        do {
-            versions = jsonRows(try await appUpdateRequest(APIPath.appVersionList, appState: appState))
-        } catch {
-            let message = "获取 APP 版本历史失败：\(error.localizedDescription)"
-            errorMessage = errorMessage.isEmpty ? message : errorMessage + "\n" + message
+            guard !isRequestCancellation(error), !Task.isCancelled else { return }
+            errorMessage = "检查 App 更新失败：\(error.localizedDescription)"
         }
     }
 
@@ -2339,12 +2357,12 @@ final class AppUpdateViewModel: ObservableObject {
         }
     }
 
-    func copyDownloadURL(_ link: IOSDownloadLink) {
-        copyPrivateText(effectiveURL(for: link, verifiedSHA256: link.sha256).absoluteString)
+    func copyDownloadURL(_ release: AppRelease) {
+        copyPrivateText(release.packageURL.absoluteString)
         statusMessage = "下载链接已复制"
     }
 
-    func download(_ link: IOSDownloadLink, release: [String: Any]) async {
+    func download(_ release: AppRelease) async {
         guard !isDownloading else { return }
         downloadProgress = 0
         downloadedBytes = 0
@@ -2355,22 +2373,25 @@ final class AppUpdateViewModel: ObservableObject {
         statusMessage = "正在校验下载地址"
         isDownloading = true
 
-        let expectedSHA256: String?
-        if let providedSHA256 = link.sha256 {
-            expectedSHA256 = providedSHA256
-        } else {
-            expectedSHA256 = await Self.fetchCompanionSHA256(for: link.url)
+        let expectedSHA256: String
+        do {
+            expectedSHA256 = try await AppReleaseFeed.shared.checksum(for: release)
+        } catch {
+            if cancelRequested || Task.isCancelled || isRequestCancellation(error) {
+                finishCancelledPreparation()
+                return
+            }
+            errorMessage = error.localizedDescription
+            statusMessage = ""
+            isDownloading = false
+            return
         }
         if cancelRequested || Task.isCancelled {
             finishCancelledPreparation()
             return
         }
-        if expectedSHA256 == nil {
-            recordAppLog(.warning, "APP 安装包未提供 SHA-256，将使用 HTTPS 直连并校验 ZIP 格式")
-        }
-        let sourceURL = effectiveURL(for: link, verifiedSHA256: expectedSHA256)
-        let version = release.string("version", "tag", "version_name", "name") ?? latestVersion
-        let fileName = appUpdateFileName(link: link, version: version)
+        let sourceURL = effectiveURL(for: release.packageURL)
+        let fileName = "Harvest-\(release.version.label).ipa"
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("harvest_app_upgrade", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -2418,12 +2439,9 @@ final class AppUpdateViewModel: ObservableObject {
         else { statusMessage = "正在取消下载准备" }
     }
 
-    private func effectiveURL(for link: IOSDownloadLink, verifiedSHA256: String?) -> URL {
-        let original = link.url
+    private func effectiveURL(for original: URL) -> URL {
         guard useGithubProxy,
-              verifiedSHA256 != nil,
               !selectedProxy.isEmpty,
-              isGithubDownloadURL(original),
               let proxyURL = URL(string: selectedProxy),
               proxyURL.scheme?.lowercased() == "https",
               proxyURL.host != nil else { return original }
@@ -2489,33 +2507,6 @@ final class AppUpdateViewModel: ObservableObject {
         return GithubProxyResult(url: normalized, milliseconds: milliseconds, statusCode: statusCode)
     }
 
-    nonisolated private static func fetchCompanionSHA256(for sourceURL: URL) async -> String? {
-        guard sourceURL.scheme?.lowercased() == "https", isGithubDownloadURL(sourceURL),
-              var components = URLComponents(url: sourceURL, resolvingAgainstBaseURL: false) else { return nil }
-        components.path += ".sha256"
-        guard let checksumURL = components.url else { return nil }
-        do {
-            var request = URLRequest(url: checksumURL, timeoutInterval: 10)
-            request.setValue("text/plain", forHTTPHeaderField: "Accept")
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
-                  let text = String(data: data, encoding: .utf8) else { return nil }
-            return normalizedSHA256(text)
-        } catch {
-            return nil
-        }
-    }
-}
-
-@MainActor
-func appUpdateRequest(_ path: String, appState: AppState) async throws -> Any {
-    do {
-        return try await APIClient.shared.request(baseURL: appUpdateServiceURL, path: path)
-    } catch {
-        recordAppLog(.warning, "公共 APP 版本服务不可用，回退当前 Harvest 服务：\(error.localizedDescription)")
-        return try await appState.api(path)
-    }
 }
 
 func appUpdateCurrentVersion() -> String {
@@ -2524,17 +2515,6 @@ func appUpdateCurrentVersion() -> String {
     let build = (info["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if version.isEmpty { return build.isEmpty ? "-" : build }
     return build.isEmpty ? version : "\(version)+\(build)"
-}
-
-func compareAppVersions(_ lhs: String, _ rhs: String) -> Int {
-    let left = lhs.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-    let right = rhs.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-    for index in 0..<max(left.count, right.count) {
-        let lvalue = index < left.count ? left[index] : 0
-        let rvalue = index < right.count ? right[index] : 0
-        if lvalue != rvalue { return lvalue < rvalue ? -1 : 1 }
-    }
-    return 0
 }
 
 func isAppUpdateVersionIgnored(_ version: String) -> Bool {
@@ -2553,95 +2533,15 @@ func setAppUpdateVersionIgnored(_ version: String, ignored: Bool) {
 }
 
 @MainActor
-func availableAppUpdateVersion(_ appState: AppState) async -> String? {
-    do {
-        guard let release = jsonPayloadDictionary(try await appUpdateRequest(APIPath.appVersionLatest, appState: appState)) else { return nil }
-        let version = release.string("version", "tag", "version_name", "name") ?? ""
-        guard !version.isEmpty, hasIOSAppPackage(release),
-              compareAppVersions(version, appUpdateCurrentVersion()) > 0 else { return nil }
-        return version
-    } catch {
-        recordAppLog(.warning, "自动检查 APP 更新失败：\(error.localizedDescription)")
-        return nil
-    }
-}
-
-func iosDownloadLinks(_ version: [String: Any]) -> [IOSDownloadLink] {
-    var links: [IOSDownloadLink] = []
-    var seen = Set<String>()
-    let releaseVersion = version.string("version", "tag", "version_name", "name") ?? ""
-
-    func append(label: String, value: Any?, requireIOSMarker: Bool = true) {
-        let resolvedLabel: String
-        let resolvedValue: Any?
-        let resolvedSHA256: String?
-        if let dictionary = value as? [String: Any] {
-            resolvedLabel = dictionary.string("name", "file", "filename", "label", "platform") ?? label
-            resolvedValue = dictionary["url"] ?? dictionary["download_url"] ?? dictionary["downloadUrl"] ?? dictionary["link"]
-            resolvedSHA256 = normalizedSHA256(
-                dictionary.string("sha256", "sha_256", "checksum", "digest", "file_hash", "fileHash")
-            )
-        } else {
-            resolvedLabel = label
-            resolvedValue = value
-            resolvedSHA256 = nil
-        }
-        let raw = (resolvedValue as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let directURL = URL(string: raw)
-        let url: URL?
-        if let directURL, directURL.scheme?.lowercased() == "https" {
-            url = directURL
-        } else if !releaseVersion.isEmpty {
-            let rawFileName = URL(string: raw)?.lastPathComponent ?? ""
-            let fallbackFileName = rawFileName.isEmpty ? resolvedLabel : rawFileName
-            var components = URLComponents()
-            components.scheme = "https"
-            components.host = "github.com"
-            components.path = "/xiaojun5270/harvest-ios/releases/download/\(releaseVersion)/\(fallbackFileName)"
-            url = components.url
-        } else {
-            url = nil
-        }
-        guard let url else { return }
-        let marker = "\(resolvedLabel) \(raw) \(url.absoluteString)".lowercased()
-        let isIOS = marker.contains("ios") || marker.contains("iphone")
-            || marker.contains("ipad") || marker.contains("ipa") || marker.contains("testflight")
-        guard !requireIOSMarker || isIOS else { return }
-        guard seen.insert(url.absoluteString).inserted else { return }
-        links.append(
-            IOSDownloadLink(
-                label: resolvedLabel.isEmpty ? "iOS 下载" : resolvedLabel,
-                url: url,
-                sha256: resolvedSHA256
-            )
-        )
-    }
-
-    for key in ["downloadLinks", "download_links", "downloads", "assets"] {
-        if let dictionary = version[key] as? [String: Any] {
-            for (label, value) in dictionary { append(label: label, value: value) }
-        } else if let values = version[key] as? [Any] {
-            for (index, value) in values.enumerated() { append(label: "下载 \(index + 1)", value: value) }
-        }
-    }
-
-    for key in ["url", "download_url", "downloadUrl", "link"] {
-        append(label: "下载地址", value: version[key])
-    }
-    if links.isEmpty {
-        for key in ["url", "download_url", "downloadUrl", "link"] {
-            append(label: "版本下载页面", value: version[key], requireIOSMarker: false)
-        }
-    }
-    return links.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
-}
-
-private func normalizedSHA256(_ value: String?) -> String? {
-    (value ?? "")
-        .lowercased()
-        .split(whereSeparator: { !$0.isHexDigit })
-        .map(String.init)
-        .first { $0.count == 64 }
+func loadNativeAppReleases(force: Bool = false) async throws -> [AppRelease] {
+    let releases = try await AppReleaseFeed.shared.releases(force: force)
+    try Task.checkCancellation()
+    let available = releases.first.flatMap { release -> String? in
+        guard let current = AppReleaseVersion(appUpdateCurrentVersion()), release.version > current else { return nil }
+        return release.version.label
+    } ?? ""
+    UserDefaults.standard.set(available, forKey: appUpdateAvailableVersionKey)
+    return releases
 }
 
 private func isZIPArchive(_ url: URL) throws -> Bool {
@@ -2659,32 +2559,6 @@ private func fileSHA256(_ url: URL) throws -> String {
         hasher.update(data: data)
     }
     return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-}
-
-private func hasIOSAppPackage(_ version: [String: Any]) -> Bool {
-    iosDownloadLinks(version).contains { link in
-        let marker = "\(link.label) \(link.url.absoluteString)".lowercased()
-        return marker.contains("ios") || marker.contains("iphone") || marker.contains("ipad")
-            || marker.contains("ipa") || marker.contains("testflight")
-    }
-}
-
-private func isGithubDownloadURL(_ url: URL) -> Bool {
-    let host = url.host?.lowercased() ?? ""
-    return host == "github.com" || host == "raw.githubusercontent.com"
-        || host == "objects.githubusercontent.com" || host.hasSuffix(".githubusercontent.com")
-}
-
-private func appUpdateFileName(link: IOSDownloadLink, version: String) -> String {
-    let candidates = [link.label, link.url.lastPathComponent.removingPercentEncoding ?? link.url.lastPathComponent]
-    for candidate in candidates {
-        let safe = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-            .components(separatedBy: CharacterSet(charactersIn: "\\/:*?\"<>|"))
-            .joined(separator: "_")
-        if !safe.isEmpty, !URL(fileURLWithPath: safe).pathExtension.isEmpty { return safe }
-    }
-    let safeVersion = version.components(separatedBy: CharacterSet.alphanumerics.inverted).joined(separator: "_")
-    return "Harvest-\(safeVersion.isEmpty ? "latest" : safeVersion).ipa"
 }
 
 private enum AppUpdateNoteKind: String, CaseIterable, Identifiable {
@@ -2825,15 +2699,6 @@ private func appUpdateNoteItems(_ raw: String) -> [AppUpdateNoteItem] {
     return items
 }
 
-private func preferredIOSDownloadLinks(_ release: [String: Any]) -> [IOSDownloadLink] {
-    let links = iosDownloadLinks(release)
-    let packages = links.filter { link in
-        let marker = "\(link.label) \(link.url.lastPathComponent)".lowercased()
-        return link.url.pathExtension.lowercased() == "ipa" || marker.contains("testflight")
-    }
-    return packages.isEmpty ? links : packages
-}
-
 private struct AppUpdateNotesView: View {
     let items: [AppUpdateNoteItem]
     let collapsedLimit: Int
@@ -2897,14 +2762,7 @@ private struct AppUpdateNotesView: View {
 
 private struct AppUpdateLinkRow: View {
     @ObservedObject var model: AppUpdateViewModel
-    let release: [String: Any]
-    let link: IOSDownloadLink
-
-    private var fileName: String {
-        let value = link.url.lastPathComponent.removingPercentEncoding ?? link.url.lastPathComponent
-        if !value.isEmpty, value != "/" { return value }
-        return link.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "iOS 安装包" : link.label
-    }
+    let release: AppRelease
 
     var body: some View {
         HStack(spacing: 10) {
@@ -2914,25 +2772,24 @@ private struct AppUpdateLinkRow: View {
                 .frame(width: 34, height: 34)
                 .background(HarvestTheme.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
-                Text(fileName)
+                Text("下载 IPA")
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
                     .minimumScaleFactor(0.78)
-                Text(link.url.host ?? link.label)
+                Text("校验后可分享到签名工具")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer()
-            Button { Task { await model.download(link, release: release) } } label: {
+            Button { Task { await model.download(release) } } label: {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.title3)
             }
                 .disabled(model.isDownloading)
-                .accessibilityLabel("下载并分享 \(link.label)")
+                .accessibilityLabel("下载并分享 IPA")
             Menu {
-                Button { model.copyDownloadURL(link) } label: { Label("复制下载链接", systemImage: "doc.on.doc") }
-                Link(destination: link.url) { Label("在浏览器中打开", systemImage: "safari") }
+                Button { model.copyDownloadURL(release) } label: { Label("复制下载链接", systemImage: "doc.on.doc") }
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.title3)
@@ -2947,22 +2804,19 @@ private struct AppUpdateLatestSection: View {
     @ObservedObject var model: AppUpdateViewModel
 
     private var notes: [AppUpdateNoteItem] {
-        guard let raw = model.latest.string("changelog", "changeLog", "description", "notes", "body") else {
-            return []
-        }
-        return appUpdateNoteItems(raw)
+        appUpdateNoteItems(model.latest?.notes ?? "")
     }
-
-    private var links: [IOSDownloadLink] { preferredIOSDownloadLinks(model.latest) }
 
     var body: some View {
         let noteItems = notes
-        let downloadLinks = links
         Section("版本信息") {
-            if model.isLoading && model.latest.isEmpty {
+            if model.isLoading && model.latest == nil {
                 HStack { ProgressView(); Text("正在检查新版本").foregroundStyle(.secondary) }
-            } else if model.latest.isEmpty {
-                Text("暂未获取到版本信息").font(.caption).foregroundStyle(.secondary)
+            } else if model.latest == nil {
+                LabeledContent("当前版本", value: model.currentVersion)
+                if model.errorMessage.isEmpty {
+                    Text("暂无正式发布版本").font(.caption).foregroundStyle(.secondary)
+                }
             } else {
                 HStack(spacing: 11) {
                     Image(systemName: model.hasNewVersion ? "arrow.down.app.fill" : "checkmark.seal.fill")
@@ -3004,16 +2858,10 @@ private struct AppUpdateLatestSection: View {
         }
 
         Section("安装包") {
-            if !model.latest.isEmpty {
-                ForEach(downloadLinks) { link in
-                    AppUpdateLinkRow(model: model, release: model.latest, link: link)
-                }
-                if downloadLinks.isEmpty {
-                    Text("当前版本未提供可识别的 iOS/IPA 下载地址").font(.caption).foregroundStyle(.secondary)
-                }
+            if let latest = model.latest {
+                AppUpdateLinkRow(model: model, release: latest)
             }
-            Link(destination: appUpdateDownloadPageURL) { Label("打开下载页", systemImage: "arrow.up.right.square") }
-            Link(destination: appUpdateTestFlightURL) { Label("通过 TestFlight 安装", systemImage: "apple.logo") }
+            Link(destination: AppRelease.releasesPage) { Label("打开 GitHub 发布页", systemImage: "arrow.up.right.square") }
         }
     }
 }
@@ -3023,11 +2871,11 @@ private struct AppUpdateOptionsSection: View {
 
     var body: some View {
         Section("下载选项") {
-            Toggle("不再提醒当前版本", isOn: Binding(
+            Toggle("忽略此版本", isOn: Binding(
                 get: { model.isLatestIgnored },
                 set: model.setLatestIgnored
             ))
-            .disabled(model.latestVersion.isEmpty)
+            .disabled(!model.hasNewVersion)
             Toggle("GitHub 下载加速", isOn: $model.useGithubProxy)
             if model.useGithubProxy {
                 if !model.proxyResults.isEmpty {
@@ -3075,29 +2923,28 @@ private struct AppUpdateHistorySection: View {
     var body: some View {
         if !model.versions.isEmpty {
             Section("APP 版本历史") {
-                ForEach(Array(model.versions.enumerated()), id: \.offset) { _, version in
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack {
-                            Text(version.string("version", "tag", "version_name", "name") ?? "未知版本")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            if let created = version.string("created_at", "published_at", "date"), !created.isEmpty {
-                                Text(created).font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                        if let notes = version.string("changelog", "changeLog", "description", "notes", "body"), !notes.isEmpty {
+                ForEach(model.versions) { release in
+                    DisclosureGroup {
+                        let notes = release.notes
+                        if !notes.isEmpty {
                             let items = appUpdateNoteItems(notes)
                             if items.isEmpty {
                                 Text(markdownAttributedString(notes))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(4)
                             } else {
                                 AppUpdateNotesView(items: items, collapsedLimit: 3)
                             }
                         }
-                        ForEach(preferredIOSDownloadLinks(version)) { link in
-                            AppUpdateLinkRow(model: model, release: version, link: link)
+                        AppUpdateLinkRow(model: model, release: release)
+                    } label: {
+                        HStack {
+                            Text(release.version.label)
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if !release.publishedAt.isEmpty {
+                                Text(release.publishedAt).font(.caption2).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .padding(.vertical, 3)
@@ -3128,8 +2975,13 @@ struct AppUpdatePromptView: View {
                     AppUpdateOptionsSection(model: model)
                 } else {
                     AppUpdateHistorySection(model: model)
-                    if !model.isLoading && model.versions.isEmpty {
+                    if model.isLoading && model.versions.isEmpty {
+                        Section { ProgressView("正在读取历史版本") }
+                    } else if model.versions.isEmpty && model.errorMessage.isEmpty {
                         Section { Text("暂无 APP 版本历史").foregroundStyle(.secondary) }
+                    }
+                    if model.isDownloading || !model.statusMessage.isEmpty || !model.errorMessage.isEmpty {
+                        AppUpdateOptionsSection(model: model)
                     }
                 }
             }
@@ -3144,14 +2996,14 @@ struct AppUpdatePromptView: View {
                 }
             }
         }
-        .task { await model.load(appState) }
+        .task { await model.load() }
         .onDisappear { model.cancelDownload() }
         .sheet(item: $model.completedPackage) { package in ActivityShareSheet(items: [package.url]) }
     }
 
     @MainActor private func refreshAppUpdates() async {
         await appState.runManualRefresh(title: "正在检查 APP 更新", successMessage: "更新检查完成") {
-            await model.load(appState)
+            await model.load(force: true)
             if !model.errorMessage.isEmpty { appState.presentedError = model.errorMessage }
         }
     }
@@ -3557,14 +3409,13 @@ private struct ServerUpdateCommitRow: View {
 struct UpdateMaintenanceView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var serverUpdater = ServerUpdateViewModel()
-    @StateObject private var appUpdater = AppUpdateViewModel()
     @State private var selectedUpgrade: ServerUpgradeAction?
     @State private var networkMessage = ""
     @State private var isSpeedTesting = false
 
     var body: some View {
         Form {
-            Section("程序更新") {
+            Section("后端更新") {
                 HStack {
                     Label("更新状态", systemImage: serverUpdater.hasAnyUpdate ? "exclamationmark.circle.fill" : "checkmark.circle")
                     Spacer()
@@ -3609,16 +3460,11 @@ struct UpdateMaintenanceView: View {
                 if !networkMessage.isEmpty { Text(networkMessage).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
             }
 
-            AppUpdateLatestSection(model: appUpdater)
-            AppUpdateOptionsSection(model: appUpdater)
-            AppUpdateHistorySection(model: appUpdater)
         }
-        .navigationTitle("更新与网络")
+        .navigationTitle("后端更新与网络")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task { await load() }
-        .onDisappear { appUpdater.cancelDownload() }
-        .sheet(item: $appUpdater.completedPackage) { package in ActivityShareSheet(items: [package.url]) }
         .confirmationDialog(
             selectedUpgrade?.label ?? "执行更新",
             isPresented: Binding(
@@ -3648,9 +3494,7 @@ struct UpdateMaintenanceView: View {
     }
 
     @MainActor private func load() async {
-        async let serverLoad: Void = serverUpdater.load(appState)
-        async let appLoad: Void = appUpdater.load(appState)
-        _ = await (serverLoad, appLoad)
+        await serverUpdater.load(appState)
     }
 
     @MainActor private func speedTest() async {

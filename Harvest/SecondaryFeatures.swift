@@ -2274,8 +2274,11 @@ final class SearchViewModel: ObservableObject {
         }
 
         if sites.isEmpty {
-            await SitesViewModel.preloadFastSnapshot(for: appState.baseURL)
-            publishSearchSites(SitesViewModel.cachedSitesSnapshot(for: appState.baseURL))
+            let session = appState.sessionID
+            let scope = appState.sessionCacheScope
+            await SitesViewModel.preloadFastSnapshot(for: scope)
+            guard appState.sessionID == session, appState.sessionCacheScope == scope, !Task.isCancelled else { return }
+            publishSearchSites(SitesViewModel.cachedSitesSnapshot(for: scope))
         }
         if sites.isEmpty, let cached = await appState.readSessionCache("site.info.list") {
             publishSearchSites(jsonRows(cached.value).map(SiteItem.init))
@@ -2885,7 +2888,7 @@ private func resourceCachedSite(
         item.string("site", "website", "tracker")
     ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
     guard !identities.isEmpty else { return nil }
-    let cachedSites = SitesViewModel.cachedSitesSnapshot(for: appState.baseURL)
+    let cachedSites = SitesViewModel.cachedSitesSnapshot(for: appState.sessionCacheScope)
     return cachedSites.first { candidate in
         identities.contains { identity in
             String(candidate.id) == identity
@@ -5114,6 +5117,7 @@ struct MediaDetailSheet: View {
     }
 
     private func load() async {
+        let session = appState.sessionID
         let path: String
         if isDoubanSource(item.source) {
             path = APIPath.doubanSubject + urlPathSegment(item.remoteID)
@@ -5126,6 +5130,7 @@ struct MediaDetailSheet: View {
         }
         let cacheKey = "media.detail|\(item.source)|\(item.mediaType)|\(item.remoteID)"
         if let cached = await appState.readSessionCacheData(cacheKey),
+           appState.sessionID == session, !Task.isCancelled,
            let raw = try? JSONSerialization.jsonObject(with: cached.payload, options: [.fragmentsAllowed]),
            let cachedDetail = mediaPayloadDictionary(raw) {
             detail = cachedDetail
@@ -5133,6 +5138,7 @@ struct MediaDetailSheet: View {
             if Date().timeIntervalSince(cached.cachedAt) < 10 * 60 { return }
         }
 
+        guard appState.sessionID == session, !Task.isCancelled else { return }
         defer { isLoading = false }
         do {
             let raw = try await appState.api(path, timeoutInterval: 12)
@@ -5142,7 +5148,7 @@ struct MediaDetailSheet: View {
                 await appState.writeSessionCacheData(payload, name: cacheKey)
             }
         } catch {
-            if detail == nil, !Task.isCancelled {
+            if detail == nil, !isRequestCancellation(error), !Task.isCancelled, appState.sessionID == session {
                 appState.presentedError = error.localizedDescription
             }
         }
@@ -6157,6 +6163,7 @@ struct NewsView: View {
         if !forceRefresh, loadingSignature == signature { return }
         loadGeneration &+= 1
         let generation = loadGeneration
+        let session = appState.sessionID
         loadingSignature = signature
         defer {
             if loadGeneration == generation { loadingSignature = nil }
@@ -6184,7 +6191,7 @@ struct NewsView: View {
                     }
                 }
                 while let cached = await group.next() {
-                    guard loadGeneration == generation, !Task.isCancelled else {
+                    guard loadGeneration == generation, appState.sessionID == session, !Task.isCancelled else {
                         group.cancelAll()
                         return
                     }
@@ -6201,7 +6208,7 @@ struct NewsView: View {
                     }
                 }
             }
-            guard loadGeneration == generation, !Task.isCancelled else { return }
+            guard loadGeneration == generation, appState.sessionID == session, !Task.isCancelled else { return }
             previous.merge(restored) { _, restoredValue in restoredValue }
             if !restored.isEmpty {
                 replaceCollections(for: source, with: definitions.compactMap { previous[$0.cacheKey] })
@@ -6248,7 +6255,7 @@ struct NewsView: View {
             }
 
             while let result = await group.next() {
-                guard loadGeneration == generation, !Task.isCancelled else {
+                guard loadGeneration == generation, appState.sessionID == session, !Task.isCancelled else {
                     group.cancelAll()
                     return
                 }
@@ -6272,10 +6279,10 @@ struct NewsView: View {
             }
         }
 
-        guard loadGeneration == generation, !Task.isCancelled else { return }
+        guard loadGeneration == generation, appState.sessionID == session, !Task.isCancelled else { return }
         for entry in payloadsToCache {
             await appState.writeSessionCacheData(entry.payload, name: entry.name)
-            guard loadGeneration == generation, !Task.isCancelled else { return }
+            guard loadGeneration == generation, appState.sessionID == session, !Task.isCancelled else { return }
         }
         let finalCollections = definitions.compactMap { loadedByKey[$0.cacheKey] }
         replaceCollections(for: source, with: finalCollections)
@@ -6442,6 +6449,7 @@ struct NewsView: View {
 
     private func loadDoubanTags(category: String, current: [String]) async -> [String] {
         if current.count > 1 { return current }
+        let session = appState.sessionID
         let cacheKey = "news.douban.tags|\(category)"
         var tags = current
         if let cached = await appState.readSessionCacheData(cacheKey),
@@ -6450,6 +6458,7 @@ struct NewsView: View {
             if Date().timeIntervalSince(cached.cachedAt) < 24 * 60 * 60 { return tags }
         }
 
+        guard appState.sessionID == session, !Task.isCancelled else { return tags }
         do {
             let raw = try await appState.api(
                 APIPath.doubanTags,
@@ -6605,7 +6614,7 @@ private struct MediaCollectionSheet: View {
 
     private func loadNextPage() async {
         guard let position = nextPosition, !isLoadingPage else { return }
-        let session = appState.sessionGeneration
+        let session = appState.sessionID
         let definition = collection.definition
         pageError = nil
         isLoadingPage = true
@@ -6617,14 +6626,14 @@ private struct MediaCollectionSheet: View {
                 query: definition.query(at: position),
                 timeoutInterval: isDoubanSource(definition.source) ? 15 : 12
             )
-            guard !Task.isCancelled, appState.sessionGeneration == session else { return }
+            guard !Task.isCancelled, appState.sessionID == session else { return }
             let page = definition.collection(from: raw, at: position)
             var seen = Set(items.map(\.id))
             let additions = page.items.filter { seen.insert($0.id).inserted }
             items.append(contentsOf: additions)
             nextPosition = additions.isEmpty ? nil : page.nextPosition
         } catch {
-            guard !Task.isCancelled, !isRequestCancellation(error), appState.sessionGeneration == session else { return }
+            guard !Task.isCancelled, !isRequestCancellation(error), appState.sessionID == session else { return }
             pageError = "加载失败，已保留现有内容"
         }
     }

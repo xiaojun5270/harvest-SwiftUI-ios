@@ -17,6 +17,9 @@
 		100000000000000000000008 /* SiteFeatures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000B /* SiteFeatures.swift */; };
 		100000000000000000000009 /* DownloadFeatures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000C /* DownloadFeatures.swift */; };
 		10000000000000000000000A /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000D /* PrivacyInfo.xcprivacy */; };
+		100000000000000000000020 /* PRIVACY.md in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000022 /* PRIVACY.md */; };
+		100000000000000000000021 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000023 /* LICENSE */; };
+		100000000000000000000022 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000024 /* THIRD_PARTY_NOTICES.md */; };
 		10000000000000000000000B /* PerformanceMonitoring.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000E /* PerformanceMonitoring.swift */; };
 		10000000000000000000000C /* SafariExtensionSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000F /* SafariExtensionSupport.swift */; };
 		10000000000000000000000D /* TelegramCheckinFeatures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000010 /* TelegramCheckinFeatures.swift */; };
@@ -34,6 +37,7 @@
 		10000000000000000000001A /* AIProviderCredentialPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001C /* AIProviderCredentialPolicy.swift */; };
 		10000000000000000000001B /* TelegramServerAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001D /* TelegramServerAPI.swift */; };
 		10000000000000000000001F /* TelegramServerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000021 /* TelegramServerController.swift */; };
+		100000000000000000000023 /* AppReleaseFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000025 /* AppReleaseFeed.swift */; };
 		10000000000000000000001C /* ForegroundRecoveryState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001E /* ForegroundRecoveryState.swift */; };
 		10000000000000000000001D /* TrackerDomainReplacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001F /* TrackerDomainReplacement.swift */; };
 		10000000000000000000001E /* TrackerDomainReplaceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000020 /* TrackerDomainReplaceSheet.swift */; };
@@ -123,6 +127,10 @@
 		20000000000000000000001C /* AIProviderCredentialPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIProviderCredentialPolicy.swift; sourceTree = "<group>"; };
 		20000000000000000000001D /* TelegramServerAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramServerAPI.swift; sourceTree = "<group>"; };
 		200000000000000000000021 /* TelegramServerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramServerController.swift; sourceTree = "<group>"; };
+		200000000000000000000025 /* AppReleaseFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReleaseFeed.swift; sourceTree = "<group>"; };
+		200000000000000000000022 /* PRIVACY.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = PRIVACY.md; sourceTree = SOURCE_ROOT; };
+		200000000000000000000023 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = SOURCE_ROOT; };
+		200000000000000000000024 /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_NOTICES.md; sourceTree = SOURCE_ROOT; };
 		20000000000000000000001E /* ForegroundRecoveryState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForegroundRecoveryState.swift; sourceTree = "<group>"; };
 		20000000000000000000001F /* TrackerDomainReplacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackerDomainReplacement.swift; sourceTree = "<group>"; };
 		200000000000000000000020 /* TrackerDomainReplaceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackerDomainReplaceSheet.swift; sourceTree = "<group>"; };
@@ -215,6 +223,7 @@
 				20000000000000000000001C /* AIProviderCredentialPolicy.swift */,
 				20000000000000000000001D /* TelegramServerAPI.swift */,
 				200000000000000000000021 /* TelegramServerController.swift */,
+				200000000000000000000025 /* AppReleaseFeed.swift */,
 				20000000000000000000001E /* ForegroundRecoveryState.swift */,
 				20000000000000000000001F /* TrackerDomainReplacement.swift */,
 				200000000000000000000020 /* TrackerDomainReplaceSheet.swift */,
@@ -392,6 +401,9 @@
 			files = (
 				100000000000000000000007 /* Assets.xcassets in Resources */,
 				10000000000000000000000A /* PrivacyInfo.xcprivacy in Resources */,
+				100000000000000000000020 /* PRIVACY.md in Resources */,
+				100000000000000000000021 /* LICENSE in Resources */,
+				100000000000000000000022 /* THIRD_PARTY_NOTICES.md in Resources */,
 				100000000000000000000015 /* AIServicePresets.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -458,6 +470,7 @@
 				10000000000000000000001A /* AIProviderCredentialPolicy.swift in Sources */,
 				10000000000000000000001B /* TelegramServerAPI.swift in Sources */,
 				10000000000000000000001F /* TelegramServerController.swift in Sources */,
+				100000000000000000000023 /* AppReleaseFeed.swift in Sources */,
 				10000000000000000000001C /* ForegroundRecoveryState.swift in Sources */,
 				10000000000000000000001D /* TrackerDomainReplacement.swift in Sources */,
 				10000000000000000000001E /* TrackerDomainReplaceSheet.swift in Sources */,

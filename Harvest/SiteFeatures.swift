@@ -206,7 +206,7 @@ private func siteSignHistoryText(_ row: [String: Any]) -> String {
 
 private struct SiteFastSnapshotWriteRequest: @unchecked Sendable {
     let rows: [[String: Any]]
-    let server: String
+    let accountScope: String
     let cachedAt: Date
     let generation: Int
 }
@@ -224,6 +224,9 @@ private struct SiteRawJSONPayload: @unchecked Sendable {
     let value: Any
 }
 
+private let siteFastSnapshotKey = "sites.fastSnapshot.v4"
+private let legacySiteFastSnapshotKeys = ["sites.fastSnapshot.v3", "sites.fastSnapshot.v2", "sites.fastSnapshot"]
+
 /// Serializes and persists the launch snapshot off the main actor. Keeping a
 /// single pending request also prevents several refresh completions from
 /// queueing redundant UserDefaults writes back-to-back.
@@ -232,7 +235,7 @@ private actor SiteFastSnapshotWriter {
     private var isDraining = false
     private var minimumValidGeneration = 0
     private var lastPersistedGeneration = -1
-    private var lastPersistedServer = ""
+    private var lastPersistedAccountScope = ""
     private var lastRowsPayload: Data?
 
     func enqueue(_ request: SiteFastSnapshotWriteRequest) {
@@ -248,17 +251,16 @@ private actor SiteFastSnapshotWriter {
         if let pending, pending.generation < minimumValidGeneration {
             self.pending = nil
         }
-        lastPersistedServer = ""
+        lastPersistedAccountScope = ""
         lastRowsPayload = nil
         let defaults = UserDefaults.standard
         // If a fresh snapshot reached this actor before the invalidation
         // message, preserve it. Otherwise the delayed invalidation would erase
         // a valid post-clear write due solely to task scheduling order.
         if lastPersistedGeneration < generation {
-            defaults.removeObject(forKey: "sites.fastSnapshot.v3")
+            defaults.removeObject(forKey: siteFastSnapshotKey)
         }
-        defaults.removeObject(forKey: "sites.fastSnapshot.v2")
-        defaults.removeObject(forKey: "sites.fastSnapshot")
+        legacySiteFastSnapshotKeys.forEach(defaults.removeObject)
     }
 
     private func drain() async {
@@ -276,11 +278,9 @@ private actor SiteFastSnapshotWriter {
                     options: [.sortedKeys]
                   ) else { continue }
 
-            let server = normalizedSiteSnapshotServer(request.server)
-            if lastPersistedServer == server, lastRowsPayload == rowsPayload { continue }
+            if lastPersistedAccountScope == request.accountScope, lastRowsPayload == rowsPayload { continue }
             let object: [String: Any] = [
-                "version": 3,
-                "server": server,
+                "account": request.accountScope,
                 "cachedAt": request.cachedAt.timeIntervalSince1970,
                 "rows": request.rows
             ]
@@ -290,9 +290,9 @@ private actor SiteFastSnapshotWriter {
                 continue
             }
             guard request.generation >= minimumValidGeneration else { continue }
-            UserDefaults.standard.set(data, forKey: "sites.fastSnapshot.v3")
+            UserDefaults.standard.set(data, forKey: siteFastSnapshotKey)
             lastPersistedGeneration = request.generation
-            lastPersistedServer = server
+            lastPersistedAccountScope = request.accountScope
             lastRowsPayload = rowsPayload
             recordAppLog(.info, "站点快照已写入：\(request.rows.count) 个站点，\(data.count) 字节")
         }
@@ -300,18 +300,6 @@ private actor SiteFastSnapshotWriter {
 }
 
 private let siteFastSnapshotWriter = SiteFastSnapshotWriter()
-
-private func normalizedSiteSnapshotServer(_ value: String) -> String {
-    var normalized = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    while normalized.hasSuffix("/") { normalized.removeLast() }
-    if let components = URLComponents(string: normalized),
-       let scheme = components.scheme?.lowercased(),
-       let host = components.host?.lowercased() {
-        let port = components.port.map { ":\($0)" } ?? ""
-        return "\(scheme)://\(host)\(port)\(components.path == "/" ? "" : components.path)"
-    }
-    return normalized.lowercased()
-}
 
 private func isoDayKey(_ date: Date = Date()) -> String {
     let formatter = DateFormatter()
@@ -434,9 +422,6 @@ private struct SiteBrowserTarget: Identifiable {
 
 @MainActor
 final class SitesViewModel: ObservableObject {
-    private static let fastSnapshotKey = "sites.fastSnapshot.v3"
-    private static let legacyFastSnapshotKeys = ["sites.fastSnapshot.v2", "sites.fastSnapshot"]
-    private static let fastSnapshotVersion = 3
     private static var fastSnapshotMemory: [String: FastSnapshot] = [:]
     private static var fastSnapshotSitesMemory: [String: [SiteItem]] = [:]
     // Invalidating the cache advances this generation so an in-flight
@@ -707,11 +692,14 @@ final class SitesViewModel: ObservableObject {
     }
 
     private var preparedSessionGeneration: Int?
+    private var preparedAccountScope: String?
     private var didLoadOnAppear = false
 
-    func prepareForSessionLoad(_ generation: Int, server: String) {
-        guard preparedSessionGeneration != generation else { return }
+    func prepareForSessionLoad(_ generation: Int, accountScope: String?) {
+        guard preparedSessionGeneration != generation || preparedAccountScope != accountScope else { return }
+        let accountChanged = preparedAccountScope != accountScope
         preparedSessionGeneration = generation
+        preparedAccountScope = accountScope
         // Cancel work owned by the previous session before its response can
         // replace the snapshot restored for the current account.
         backgroundRefreshTask?.cancel()
@@ -728,26 +716,26 @@ final class SitesViewModel: ObservableObject {
         loadAttemptID = nil
         didRestoreCache = false
         automaticLoadError = nil
-        // Keep an already rendered snapshot visible while the account-scoped
-        // cache is looked up again. Only an empty model should show the full
-        // page loading state.
+        if accountChanged {
+            suppressFilteredSitesRebuild = true
+            sites = []
+            siteConfigs = [:]
+            cachedAt = nil
+            lastConfigsLoadedAt = nil
+            usingCachedData = false
+            suppressFilteredSitesRebuild = false
+            rebuildFilteredSites()
+        }
         isLoading = sites.isEmpty
     }
 
-    private func restoreFastSnapshot(for server: String) async {
-        guard sites.isEmpty, let snapshot = await Self.readFastSnapshot(for: server) else { return }
-        let normalizedServer = Self.normalizedSnapshotServer(server)
-        let restoredSites: [SiteItem]
-        if let prepared = Self.fastSnapshotSitesMemory[normalizedServer] {
-            restoredSites = prepared
-        } else {
-            let rows = snapshot.rows
-            restoredSites = await Task.detached(priority: .userInitiated) {
-                rows.map(SiteItem.init)
-            }.value
-            Self.fastSnapshotSitesMemory[normalizedServer] = restoredSites
-        }
-        guard sites.isEmpty, !Task.isCancelled else { return }
+    private func restoreFastSnapshot(_ appState: AppState, scope: String) async {
+        let session = appState.sessionID
+        await Self.preloadFastSnapshot(for: scope)
+        guard appState.sessionID == session, appState.sessionCacheScope == scope,
+              sites.isEmpty, !Task.isCancelled,
+              let snapshot = Self.fastSnapshotMemory[scope],
+              let restoredSites = Self.fastSnapshotSitesMemory[scope] else { return }
         suppressFilteredSitesRebuild = true
         sites = restoredSites
         cachedAt = snapshot.cachedAt
@@ -912,6 +900,7 @@ final class SitesViewModel: ObservableObject {
         background: Bool = false,
         deferVisibleUpdate: Bool = false
     ) async {
+        let session = appState.sessionID
         // A pull-to-refresh should wait for an existing refresh. The initial view
         // load, however, must return as soon as cached rows are available.
         if networkRefreshInProgress {
@@ -920,6 +909,7 @@ final class SitesViewModel: ObservableObject {
             guard let task = backgroundRefreshTask else { return }
             task.cancel()
             await task.value
+            guard appState.sessionID == session, !Task.isCancelled else { return }
             backgroundRefreshTask = nil
             backgroundRefreshGeneration &+= 1
             networkRefreshInProgress = false
@@ -939,6 +929,7 @@ final class SitesViewModel: ObservableObject {
             }
         }
         let loadGeneration = backgroundRefreshGeneration
+        let accountScope = appState.sessionCacheScope
         let cacheKey = "site.info.list"
         let configCacheKey = "site.config.list"
 
@@ -948,7 +939,12 @@ final class SitesViewModel: ObservableObject {
             // Decode the launch snapshot off the main actor. MainShell starts
             // this preheat before the tab is selected, and this remains a safe
             // fallback when the user opens Sites immediately after launch.
-            if sites.isEmpty { await restoreFastSnapshot(for: appState.baseURL) }
+            if sites.isEmpty, let accountScope { await restoreFastSnapshot(appState, scope: accountScope) }
+            guard appState.sessionID == session, backgroundRefreshGeneration == loadGeneration,
+                  !Task.isCancelled else {
+                performanceInterval.end()
+                return
+            }
             restoredFastSnapshot = !sites.isEmpty && usingCachedData
             // The fast snapshot is intentionally enough to render the first
             // frame. Do not wait for the actor-backed disk cache before the
@@ -973,6 +969,11 @@ final class SitesViewModel: ObservableObject {
                     return
                 }
                 let rows = await Self.decodeSitesOffMain(cachedSites.value)
+                guard appState.sessionID == session, backgroundRefreshGeneration == loadGeneration,
+                      !Task.isCancelled else {
+                    performanceInterval.end()
+                    return
+                }
                 if sites.isEmpty || cachedAt.map({ cachedSites.cachedAt >= $0 }) != false {
                     suppressFilteredSitesRebuild = true
                     sites = rows
@@ -983,7 +984,7 @@ final class SitesViewModel: ObservableObject {
                     isLoading = false
                     Self.writeFastSnapshot(
                         rows.map { Self.siteFastSnapshotRow($0) },
-                        for: appState.baseURL,
+                        for: accountScope,
                         cachedAt: cachedSites.cachedAt,
                         sites: rows
                     )
@@ -997,8 +998,13 @@ final class SitesViewModel: ObservableObject {
                     performanceInterval.end()
                     return
                 }
-                suppressFilteredSitesRebuild = true
                 let decodedConfigs = await Self.decodeSiteConfigsOffMain(cachedConfigs.value)
+                guard appState.sessionID == session, backgroundRefreshGeneration == loadGeneration,
+                      !Task.isCancelled else {
+                    performanceInterval.end()
+                    return
+                }
+                suppressFilteredSitesRebuild = true
                 siteConfigs = decodedConfigs.indexed
                 lastConfigsLoadedAt = cachedConfigs.cachedAt
                 suppressFilteredSitesRebuild = false
@@ -1006,7 +1012,8 @@ final class SitesViewModel: ObservableObject {
             }
         }
 
-        guard backgroundRefreshGeneration == loadGeneration, !Task.isCancelled else {
+        guard appState.sessionID == session, backgroundRefreshGeneration == loadGeneration,
+              !Task.isCancelled else {
             performanceInterval.end()
             return
         }
@@ -1042,6 +1049,7 @@ final class SitesViewModel: ObservableObject {
 
         backgroundRefreshGeneration &+= 1
         let generation = backgroundRefreshGeneration
+        let session = appState.sessionID
         networkRefreshInProgress = true
         await refreshFromNetwork(
             appState,
@@ -1098,7 +1106,8 @@ final class SitesViewModel: ObservableObject {
             // Let SwiftUI commit the restored cache before fresh rows are
             // applied, especially on a cold launch.
             await Task.yield()
-            guard self.backgroundRefreshGeneration == generation, !Task.isCancelled else { return }
+            guard appState.sessionID == session, self.backgroundRefreshGeneration == generation,
+                  !Task.isCancelled else { return }
             await self.refreshFromNetwork(appState, cached: cached, generation: generation, showsError: false)
         }
     }
@@ -1114,13 +1123,15 @@ final class SitesViewModel: ObservableObject {
         defer { performanceInterval.end() }
 
         let isManualRefresh = deferVisibleUpdate
+        let session = appState.sessionID
+        let accountScope = appState.sessionCacheScope
         func refreshLog(_ message: String) {
             guard isManualRefresh else { return }
             recordAppLog(.info, "站点下拉刷新：\(message)")
         }
 
         func refreshIsCurrent() -> Bool {
-            backgroundRefreshGeneration == generation && !Task.isCancelled
+            appState.sessionID == session && backgroundRefreshGeneration == generation && !Task.isCancelled
         }
 
         let cacheKey = "site.info.list"
@@ -1149,6 +1160,10 @@ final class SitesViewModel: ObservableObject {
                 return
             }
             let refreshedSites = await Self.decodeSitesOffMain(raw)
+            guard refreshIsCurrent() else {
+                configTask?.cancel()
+                return
+            }
             refreshLog("收到站点数据（\(refreshedSites.count) 个）")
             if refreshedSites.isEmpty, !sites.isEmpty, cached {
                 recordAppLog(.warning, "站点接口暂时返回空列表，继续显示本地缓存")
@@ -1171,7 +1186,7 @@ final class SitesViewModel: ObservableObject {
                 }
                 Self.writeFastSnapshot(
                     loadedSites.map { Self.siteFastSnapshotRow($0) },
-                    for: appState.baseURL,
+                    for: accountScope,
                     cachedAt: Date(),
                     sites: loadedSites
                 )
@@ -1190,7 +1205,7 @@ final class SitesViewModel: ObservableObject {
                                 rows: sitesForCache.map { SitesViewModel.sitePersistentCacheRow($0) }
                             )
                         }.value.rows
-                        guard self.backgroundRefreshGeneration == generation,
+                        guard appState.sessionID == session, self.backgroundRefreshGeneration == generation,
                               !Task.isCancelled else { return }
                         await appState.writeSessionCache(siteCacheRows, name: cacheKey)
                         recordAppLog(.debug, "站点下拉刷新：站点缓存写入完成")
@@ -1207,7 +1222,7 @@ final class SitesViewModel: ObservableObject {
                                 rows: sitesForCache.map { SitesViewModel.sitePersistentCacheRow($0) }
                             )
                         }.value.rows
-                        guard self.backgroundRefreshGeneration == generation,
+                        guard appState.sessionID == session, self.backgroundRefreshGeneration == generation,
                               !Task.isCancelled else { return }
                         await appState.writeSessionCache(siteCacheRows, name: cacheKey)
                     }
@@ -1274,7 +1289,7 @@ final class SitesViewModel: ObservableObject {
                 let configCacheRows = loadedConfigs
                 Task { @MainActor [weak self] in
                     guard let self,
-                          self.backgroundRefreshGeneration == generation,
+                          appState.sessionID == session, self.backgroundRefreshGeneration == generation,
                           !Task.isCancelled else { return }
                     await appState.writeSessionCache(configCacheRows, name: configCacheKey)
                     recordAppLog(.debug, "站点下拉刷新：配置缓存写入完成")
@@ -1292,6 +1307,8 @@ final class SitesViewModel: ObservableObject {
             // still prevents card replacement from colliding with the retraction.
             refreshLog("开始更新页面")
             scheduleDeferredRefreshPublication(
+                appState,
+                session: session,
                 sites: loadedSites,
                 configs: indexedConfigs,
                 configsLoadedAt: configsLoadedAt,
@@ -1301,6 +1318,8 @@ final class SitesViewModel: ObservableObject {
     }
 
     private func scheduleDeferredRefreshPublication(
+        _ appState: AppState,
+        session: UUID,
         sites loadedSites: [SiteItem]?,
         configs loadedConfigs: [String: [String: Any]]?,
         configsLoadedAt: Date?,
@@ -1317,6 +1336,7 @@ final class SitesViewModel: ObservableObject {
                 return
             }
             guard let self,
+                  appState.sessionID == session,
                   self.backgroundRefreshGeneration == generation,
                   !Task.isCancelled else { return }
 
@@ -1349,22 +1369,29 @@ final class SitesViewModel: ObservableObject {
         let cachedAt: Date
     }
 
-    static func cachedSitesSnapshot(for server: String) -> [SiteItem] {
-        let normalizedServer = normalizedSnapshotServer(server)
-        guard let snapshot = fastSnapshotMemory[normalizedServer],
+    static func cachedSitesSnapshot(for accountScope: String?) -> [SiteItem] {
+        guard let accountScope, let snapshot = fastSnapshotMemory[accountScope],
               Date().timeIntervalSince(snapshot.cachedAt) <= 180 * 24 * 60 * 60 else { return [] }
-        return fastSnapshotSitesMemory[normalizedServer] ?? []
+        return fastSnapshotSitesMemory[accountScope] ?? []
     }
 
-    static func preloadFastSnapshot(for server: String) async {
-        guard !server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let normalizedServer = normalizedSnapshotServer(server)
-        guard fastSnapshotSitesMemory[normalizedServer] == nil,
-              let snapshot = await readFastSnapshot(for: server) else { return }
+    static func preloadFastSnapshot(for accountScope: String?) async {
+        let generation = fastSnapshotWriteGeneration
+        guard let accountScope,
+              cachedSitesSnapshot(for: accountScope).isEmpty,
+              let snapshot = await readFastSnapshot(for: accountScope),
+              fastSnapshotWriteGeneration == generation, !Task.isCancelled else { return }
         let rows = snapshot.rows
-        fastSnapshotSitesMemory[normalizedServer] = await Task.detached(priority: .utility) {
+        let sites = await Task.detached(priority: .utility) {
             rows.map(SiteItem.init)
         }.value
+        guard fastSnapshotWriteGeneration == generation, !Task.isCancelled,
+              fastSnapshotMemory[accountScope]?.cachedAt == snapshot.cachedAt else { return }
+        fastSnapshotSitesMemory[accountScope] = sites
+    }
+
+    static func removeLegacyFastSnapshots() {
+        legacySiteFastSnapshotKeys.forEach(UserDefaults.standard.removeObject)
     }
 
     static func clearCachedSitesSnapshot() {
@@ -1373,89 +1400,60 @@ final class SitesViewModel: ObservableObject {
         fastSnapshotMemory.removeAll(keepingCapacity: false)
         fastSnapshotSitesMemory.removeAll(keepingCapacity: false)
         let defaults = UserDefaults.standard
-        defaults.removeObject(forKey: fastSnapshotKey)
-        legacyFastSnapshotKeys.forEach { defaults.removeObject(forKey: $0) }
+        defaults.removeObject(forKey: siteFastSnapshotKey)
+        removeLegacyFastSnapshots()
         Task {
             await siteFastSnapshotWriter.invalidate(generation: generation)
         }
     }
 
-    private static func readFastSnapshot(for server: String) async -> FastSnapshot? {
-        let keys = [fastSnapshotKey] + legacyFastSnapshotKeys
-        let normalizedServer = normalizedSnapshotServer(server)
-        if let snapshot = fastSnapshotMemory[normalizedServer],
+    private static func readFastSnapshot(for accountScope: String) async -> FastSnapshot? {
+        if let snapshot = fastSnapshotMemory[accountScope],
            Date().timeIntervalSince(snapshot.cachedAt) <= 180 * 24 * 60 * 60 {
             return snapshot
         }
-        let currentKey = fastSnapshotKey
-        let maximumVersion = fastSnapshotVersion
-        let result = await Task.detached(priority: .utility) { () -> (FastSnapshot, String)? in
-            let defaults = UserDefaults.standard
-            for key in keys {
-                guard let data = defaults.data(forKey: key),
-                      let decoded = try? JSONSerialization.jsonObject(with: data),
-                      let object = decoded as? [String: Any],
-                      let snapshotServer = object.string("server", "baseURL", "baseUrl"),
-                      normalizedSiteSnapshotServer(snapshotServer) == normalizedServer,
-                      let rowsValue = object["rows"] else { continue }
-
-                // Older snapshots did not always include a version or timestamp.
-                // Treat a missing timestamp as now and let the network refresh
-                // replace it after the cached first frame is visible.
-                let version = object.int("version") ?? 1
-                guard version <= maximumVersion else { continue }
-                let cachedAtValue = object.double("cachedAt", "cached_at", "timestamp")
-                    ?? Date().timeIntervalSince1970
-                guard cachedAtValue.isFinite, cachedAtValue > 0 else { continue }
-                let age = Date().timeIntervalSince1970 - cachedAtValue
-                guard age <= 180 * 24 * 60 * 60 else { continue }
-                let rows = jsonRows(rowsValue)
-                guard !rows.isEmpty else { continue }
-                return (FastSnapshot(
-                    rows: rows,
-                    cachedAt: Date(timeIntervalSince1970: cachedAtValue)
-                ), key)
-            }
-            return nil
+        let generation = fastSnapshotWriteGeneration
+        let result = await Task.detached(priority: .utility) { () -> FastSnapshot? in
+            guard let data = UserDefaults.standard.data(forKey: siteFastSnapshotKey),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  object.string("account") == accountScope,
+                  let timestamp = object.double("cachedAt"), timestamp > 0,
+                  Date().timeIntervalSince1970 - timestamp <= 180 * 24 * 60 * 60,
+                  let rows = object["rows"] as? [[String: Any]], !rows.isEmpty else { return nil }
+            return FastSnapshot(rows: rows, cachedAt: Date(timeIntervalSince1970: timestamp))
         }.value
-        if let (snapshot, key) = result {
-            if key != currentKey {
-                recordAppLog(.info, "兼容读取旧站点快照：\(key)，\(snapshot.rows.count) 个站点")
-            }
-            fastSnapshotMemory[normalizedServer] = snapshot
-            return snapshot
+        guard fastSnapshotWriteGeneration == generation, !Task.isCancelled else { return nil }
+        if let current = fastSnapshotMemory[accountScope],
+           result.map({ current.cachedAt >= $0.cachedAt }) ?? false { return current }
+        if let result {
+            fastSnapshotMemory[accountScope] = result
         }
-        return nil
+        return result
     }
 
     private static func writeFastSnapshot(
         _ rows: [[String: Any]],
-        for server: String,
+        for accountScope: String?,
         cachedAt: Date,
         sites: [SiteItem]? = nil
     ) {
-        guard !rows.isEmpty else { return }
-        let normalizedServer = normalizedSnapshotServer(server)
+        guard !rows.isEmpty, let accountScope else { return }
         // Keep the in-process cache synchronous so a refresh never has to wait
         // for persistence before the current screen can render.
-        fastSnapshotMemory[normalizedServer] = FastSnapshot(
+        fastSnapshotMemory[accountScope] = FastSnapshot(
             rows: rows,
             cachedAt: cachedAt
         )
-        if let sites { fastSnapshotSitesMemory[normalizedServer] = sites }
+        if let sites { fastSnapshotSitesMemory[accountScope] = sites }
         let request = SiteFastSnapshotWriteRequest(
             rows: rows,
-            server: normalizedServer,
+            accountScope: accountScope,
             cachedAt: cachedAt,
             generation: fastSnapshotWriteGeneration
         )
         Task {
             await siteFastSnapshotWriter.enqueue(request)
         }
-    }
-
-    private static func normalizedSnapshotServer(_ value: String) -> String {
-        normalizedSiteSnapshotServer(value)
     }
 
     func operate(_ appState: AppState, site: SiteItem, path: String) async {
@@ -2116,7 +2114,7 @@ struct SitesView: View {
             await model.load(appState, background: true)
         }
         .task(id: appState.sessionGeneration) {
-            model.prepareForSessionLoad(appState.sessionGeneration, server: appState.baseURL)
+            model.prepareForSessionLoad(appState.sessionGeneration, accountScope: appState.sessionCacheScope)
             await model.loadOnAppear(appState)
         }
         .onChange(of: appState.refreshGeneration) { _, _ in

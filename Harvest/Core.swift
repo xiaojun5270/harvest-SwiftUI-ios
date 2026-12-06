@@ -459,7 +459,7 @@ private func isSensitiveCacheKey(_ key: String) -> Bool {
     ].contains { key.contains($0) }
 }
 
-private func sanitizedCachedURL(_ value: String, stripPath: Bool = false) -> String {
+private func sanitizedCachedURL(_ value: String, stripPath: Bool = false, media: Bool = false) -> String {
     guard var components = URLComponents(string: value) else { return value }
     let originalPath = components.path
     let originalItems = components.queryItems ?? []
@@ -469,6 +469,7 @@ private func sanitizedCachedURL(_ value: String, stripPath: Bool = false) -> Str
             "password", "passwd", "secret", "token", "cookie", "passkey", "authkey",
             "authorization", "apikey", "signature", "credential", "rss", "username", "email"
         ].contains { name.contains($0) }
+            && (!media || !["auth", "sig", "key", "policy", "expires"].contains(name))
     }
     if stripPath {
         components.path = components.path.isEmpty ? "" : "/"
@@ -500,36 +501,50 @@ private func sanitizedCachedURL(_ value: String, stripPath: Bool = false) -> Str
     return components.string ?? value
 }
 
-private func cacheSafeObject(_ value: Any, keyHint: String? = nil) -> Any {
+private func cacheSafeObject(_ value: Any, keyHint: String? = nil, media: Bool) -> Any {
     if let dictionary = value as? [String: Any] {
         var result: [String: Any] = [:]
         result.reserveCapacity(dictionary.count)
         for (key, nestedValue) in dictionary where !isSensitiveCacheKey(key) {
             let normalized = normalizedCacheKey(key)
+            if media && ["headers", "requestheaders", "responseheaders", "httpheaders"].contains(normalized) {
+                continue
+            }
             if nestedValue is String,
                ["rss", "rssurl", "feedurl", "torrents", "torrenturl", "torrentsurl"].contains(normalized) {
                 continue
             }
-            result[key] = cacheSafeObject(nestedValue, keyHint: key)
+            result[key] = cacheSafeObject(nestedValue, keyHint: key, media: media)
         }
         return result
     }
     if let values = value as? [Any] {
-        return values.map { cacheSafeObject($0, keyHint: keyHint) }
+        return values.map { cacheSafeObject($0, keyHint: keyHint, media: media) }
     }
     if let string = value as? String, let keyHint {
         let key = normalizedCacheKey(keyHint)
-        if key.contains("url") || key.contains("link") || key.contains("tracker") || key == "rss" || key == "announce" {
+        let isMediaImage = media && [
+            "poster", "posterpath", "cover", "coverimage", "image", "images", "img", "pic", "picture", "avatar",
+            "thumb", "thumbnail", "icon", "greyicon", "logo", "backdrop", "backdroppath", "background",
+            "profilepath", "stillpath", "photos", "src", "small", "medium", "large", "normal"
+        ].contains(key)
+        if isMediaImage || key.contains("url") || key.contains("link") || key.contains("tracker") || key == "rss" || key == "announce" {
             let stripsCredentialPath = key.contains("tracker") || key.contains("announce") || key.contains("rss")
-            return sanitizedCachedURL(string, stripPath: stripsCredentialPath)
+            return sanitizedCachedURL(string, stripPath: stripsCredentialPath, media: media)
         }
     }
     return value
 }
 
-private func cacheSafePayload(_ payload: Data) -> Data? {
+private func isMediaCacheName(_ name: String) -> Bool {
+    name.hasPrefix("news.catalog|") || name.hasPrefix("news.douban.tags|") || name.hasPrefix("media.detail|")
+}
+
+private let accountCacheScopePrefix = "account-v2|"
+
+private func cacheSafePayload(_ payload: Data, name: String) -> Data? {
     guard let object = try? JSONSerialization.jsonObject(with: payload, options: [.fragmentsAllowed]) else { return nil }
-    let safeObject = cacheSafeObject(object)
+    let safeObject = cacheSafeObject(object, media: isMediaCacheName(name))
     guard JSONSerialization.isValidJSONObject(safeObject) else { return nil }
     return try? JSONSerialization.data(withJSONObject: safeObject, options: [.sortedKeys])
 }
@@ -566,7 +581,7 @@ actor AppSessionCache {
 
     func read(scope: String, name: String) -> AppSessionCacheRecord? {
         let key = memoryKey(scope: scope, name: name)
-        if let envelope = memory[key] {
+        if let envelope = memory[key], envelope.scope == scope, envelope.name == name {
             return AppSessionCacheRecord(payload: envelope.payload, cachedAt: envelope.cachedAt)
         }
         let url = fileURL(scope: scope, name: name)
@@ -579,7 +594,7 @@ actor AppSessionCache {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
-        guard let safePayload = cacheSafePayload(decodedEnvelope.payload) else {
+        guard let safePayload = cacheSafePayload(decodedEnvelope.payload, name: name) else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
@@ -594,47 +609,32 @@ actor AppSessionCache {
         return AppSessionCacheRecord(payload: envelope.payload, cachedAt: envelope.cachedAt)
     }
 
-    func readLatest(scopePrefixes: [String], name: String) -> AppSessionCacheRecord? {
-        let prefixes = scopePrefixes.filter { !$0.isEmpty }
-        guard !prefixes.isEmpty else { return nil }
-
-        func matches(_ envelope: Envelope) -> Bool {
-            envelope.name == name && prefixes.contains { envelope.scope.hasPrefix($0) }
-        }
-
-        var latest = memory.values.filter(matches).max { $0.cachedAt < $1.cachedAt }
-        let urls = (try? FileManager.default.contentsOfDirectory(
+    func migratePrivacyCacheIfNeeded() {
+        let defaults = UserDefaults.standard
+        let migrationKey = "harvest.sessionCachePrivacyMigration.v2"
+        guard !defaults.bool(forKey: migrationKey),
+              let urls = try? FileManager.default.contentsOfDirectory(
             at: directoryURL,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        )) ?? []
+        ) else { return }
         for url in urls {
             guard let data = try? Data(contentsOf: url),
-                  let decoded = try? JSONDecoder().decode(Envelope.self, from: data),
-                  matches(decoded),
-                  decoded.cachedAt >= Date().addingTimeInterval(-maximumAge),
-                  decoded.payload.count <= maximumEntryBytes,
-                  latest.map({ decoded.cachedAt > $0.cachedAt }) ?? true,
-                  let safePayload = cacheSafePayload(decoded.payload) else { continue }
-            let envelope = Envelope(
-                scope: decoded.scope,
-                name: decoded.name,
-                cachedAt: decoded.cachedAt,
-                payload: safePayload
-            )
-            memory[memoryKey(scope: envelope.scope, name: envelope.name)] = envelope
-            if safePayload != decoded.payload { persist(envelope, to: url) }
-            latest = envelope
+                  let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+                  !envelope.scope.hasPrefix(accountCacheScopePrefix) else { continue }
+            if isMediaCacheName(envelope.name) || ["site.info.list", "site.config.list"].contains(envelope.name) {
+                removeCacheFile(url)
+            }
         }
-        guard let latest else { return nil }
-        return AppSessionCacheRecord(payload: latest.payload, cachedAt: latest.cachedAt)
+        defaults.removeObject(forKey: "harvest.sessionCacheScopes")
+        defaults.set(true, forKey: migrationKey)
     }
 
     func write(scope: String, name: String, payload: Data) {
         guard payload.count <= maximumEntryBytes else { return }
-        guard let safePayload = cacheSafePayload(payload) else { return }
+        guard let safePayload = cacheSafePayload(payload, name: name) else { return }
         let key = memoryKey(scope: scope, name: name)
-        if let existing = memory[key], existing.payload == safePayload {
+        if let existing = memory[key], existing.scope == scope, existing.name == name, existing.payload == safePayload {
             return
         }
         let envelope = Envelope(
@@ -829,8 +829,6 @@ enum APIPath {
     static let logsStream = "/api/auth/logs/stream"
     static let updateLog = "/api/auth/update/log"
     static let updateSites = "/api/auth/update/sites"
-    static let appVersionLatest = "/api/app/version/latest"
-    static let appVersionList = "/api/app/version/list"
     static let cacheClear = "/api/mysite/cache/clear"
     static let setupStatus = "/api/setup/status"
     static let setupDatabase = "/api/setup/database"
@@ -1384,8 +1382,10 @@ final class AppState: ObservableObject {
     private(set) var baseURL: String
     private(set) var accessToken: String
     private(set) var refreshToken: String
+    private(set) var sessionID = UUID()
     private var lastAutomaticRefresh = Date.distantPast
     private var loginAttemptID: UUID?
+    private var isClearingPersistentData = false
     private var accessTokenRefresh: (id: UUID, task: Task<Void, Error>)?
     private var manualTasks: [UUID: ManualTaskFeedback] = [:]
     private var manualTaskOrder: [UUID] = []
@@ -1401,11 +1401,7 @@ final class AppState: ObservableObject {
     /// accounts. View state can use this identity without being rebuilt after
     /// token validation finishes.
     var sessionUIIdentity: String {
-        let storedUsername = UserDefaults.standard.string(forKey: "harvest.sessionUsername") ?? ""
-        let username = (profile?.username ?? storedUsername)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return "\(normalizeServer(baseURL))|\(username)"
+        sessionCacheScope ?? "unidentified|\(normalizeServer(baseURL))"
     }
 
     @discardableResult
@@ -1439,14 +1435,8 @@ final class AppState: ObservableObject {
         let savedRefreshMinutes = defaults.object(forKey: "app.autoRefreshMinutes") == nil ? 10 : defaults.integer(forKey: "app.autoRefreshMinutes")
         autoRefreshMinutes = min(max(savedRefreshMinutes, 1), 1_440)
         unreadNoticeCount = max(0, defaults.integer(forKey: "notifications.unreadCount"))
-        // Older builds did not persist the profile username separately. Seed the
-        // cache lookup hint from the most recent matching login record so cached
-        // site/dashboard rows can be restored before /userinfo finishes.
-        if defaults.string(forKey: "harvest.sessionUsername")?.isEmpty != false,
-           !baseURL.isEmpty,
-           let record = loadLoginHistory().first(where: { normalizeServer($0.server) == normalizeServer(baseURL) }) {
-            defaults.set(record.username, forKey: "harvest.sessionUsername")
-        }
+        SitesViewModel.removeLegacyFastSnapshots()
+        Task(priority: .utility) { await AppSessionCache.shared.migratePrivacyCacheIfNeeded() }
         recordAppLog(.info, "Harvest iOS 启动")
         Task { await restoreSession() }
     }
@@ -1612,8 +1602,11 @@ final class AppState: ObservableObject {
     }
 
     func clearAllPersistentData() async {
-        accessTokenRefresh?.task.cancel()
-        accessTokenRefresh = nil
+        guard !isClearingPersistentData else { return }
+        isClearingPersistentData = true
+        defer { isClearingPersistentData = false }
+        loginAttemptID = nil
+        clearSession()
         let notificationCenter = UNUserNotificationCenter.current()
         notificationCenter.removeAllDeliveredNotifications()
         notificationCenter.removeAllPendingNotificationRequests()
@@ -1623,6 +1616,7 @@ final class AppState: ObservableObject {
         await RemoteImageDataCache.shared.removeAll()
         await AppLogStore.shared.clear()
         await AppSessionCache.shared.clearAll()
+        SitesViewModel.clearCachedSitesSnapshot()
         BrandMarkStore.restoreDefault()
         KeychainStore.deleteAll()
 
@@ -1700,6 +1694,7 @@ final class AppState: ObservableObject {
     }
 
     func restoreSession() async {
+        let expectedSessionID = sessionID
         defer { isRestoringSession = false }
         guard !baseURL.isEmpty, !accessToken.isEmpty else { return }
         do {
@@ -1721,16 +1716,19 @@ final class AppState: ObservableObject {
                 recordAppLog(.info, "刷新令牌后恢复登录会话")
                 await refreshNoticeState(deliverNew: false)
             } catch {
+                guard sessionID == expectedSessionID, !isRequestCancellation(error) else { return }
                 recordAppLog(.warning, "登录会话已失效：\(error.localizedDescription)")
                 clearSession()
             }
         } catch {
+            guard sessionID == expectedSessionID, !isRequestCancellation(error) else { return }
             recordAppLog(.error, "恢复登录会话失败：\(error.localizedDescription)")
             presentedError = "无法恢复会话：\(error.localizedDescription)"
         }
     }
 
     func login(server: String, username: String, password: String) async {
+        guard !isClearingPersistentData else { return }
         let normalized = normalizeServer(server)
         guard let url = URL(string: normalized), url.scheme == "http" || url.scheme == "https" else {
             presentedError = "请输入完整的 HTTP 或 HTTPS 服务器地址"
@@ -1776,6 +1774,9 @@ final class AppState: ObservableObject {
             guard loginAttemptID == attemptID else { return }
 
             let accountChanged = baseURL != normalized || profile?.username != nextProfile.username
+            sessionID = UUID()
+            accessTokenRefresh?.task.cancel()
+            accessTokenRefresh = nil
             baseURL = normalized
             accessToken = access
             refreshToken = nextRefreshToken
@@ -1881,6 +1882,7 @@ final class AppState: ObservableObject {
     }
 
     func readSessionCache(_ name: String) async -> (value: Any, cachedAt: Date)? {
+        let expectedSessionID = sessionID
         guard let record = await readSessionCacheData(name) else { return nil }
         let payload = record.payload
         let decoded = await Task.detached(priority: .utility) { () -> AppSessionCacheValue? in
@@ -1890,78 +1892,46 @@ final class AppState: ObservableObject {
             ) else { return nil }
             return AppSessionCacheValue(value: value)
         }.value
-        guard let decoded else { return nil }
+        guard let decoded, sessionID == expectedSessionID, !Task.isCancelled else { return nil }
         return (decoded.value, record.cachedAt)
     }
 
     func writeSessionCache(_ value: Any, name: String) async {
+        guard let scope = sessionCacheScope else { return }
+        let expectedSessionID = sessionID
         let boxedValue = AppSessionCacheValue(value: value)
         let payload = await Task.detached(priority: .utility) { () -> Data? in
             guard JSONSerialization.isValidJSONObject(boxedValue.value) else { return nil }
             return try? JSONSerialization.data(withJSONObject: boxedValue.value)
         }.value
-        guard let payload else { return }
-        await writeSessionCacheData(payload, name: name)
+        guard let payload, sessionID == expectedSessionID,
+              sessionCacheScope == scope, !Task.isCancelled else { return }
+        await AppSessionCache.shared.write(scope: scope, name: name, payload: payload)
     }
 
     func readSessionCacheData(_ name: String) async -> (payload: Data, cachedAt: Date)? {
-        // Prefer the account-scoped snapshot when an account alias is known.
-        // This avoids showing another account's site metrics on shared servers.
-        for scope in sessionCacheScopes {
-            if let record = await AppSessionCache.shared.read(scope: scope, name: name) {
-                return (record.payload, record.cachedAt)
-            }
-        }
-        // If the profile/username alias changed, use the same-server snapshot
-        // as a short-lived visual fallback while the network refresh runs.
-        if isSiteSnapshotCacheName(name),
-           let scope = siteSnapshotScope,
-           let record = await AppSessionCache.shared.read(scope: scope, name: name) {
-            return (record.payload, record.cachedAt)
-        }
-        // Site snapshots are already stripped of credentials and identity
-        // fields. If a previous build wrote them under a login alias that is no
-        // longer known, recover the newest snapshot for the same server.
-        if ["site.info.list", "site.config.list"].contains(name),
-           let record = await AppSessionCache.shared.readLatest(
-                scopePrefixes: sessionCacheServerPrefixes,
-                name: name
-           ) {
-            return (record.payload, record.cachedAt)
-        }
-        return nil
+        guard let scope = sessionCacheScope else { return nil }
+        let expectedSessionID = sessionID
+        guard let record = await AppSessionCache.shared.read(scope: scope, name: name),
+              sessionID == expectedSessionID, sessionCacheScope == scope, !Task.isCancelled else { return nil }
+        return (record.payload, record.cachedAt)
     }
 
     func writeSessionCacheData(_ payload: Data, name: String) async {
-        guard !payload.isEmpty else { return }
-        if let scope = sessionCacheScope {
-            var hints = UserDefaults.standard.dictionary(forKey: "harvest.sessionCacheScopes") as? [String: String] ?? [:]
-            hints[normalizeServer(baseURL)] = scope
-            UserDefaults.standard.set(hints, forKey: "harvest.sessionCacheScopes")
-            await AppSessionCache.shared.write(scope: scope, name: name, payload: payload)
-        }
-        if isSiteSnapshotCacheName(name), let snapshotScope = siteSnapshotScope {
-            await AppSessionCache.shared.write(scope: snapshotScope, name: name, payload: payload)
-        }
+        guard !payload.isEmpty, let scope = sessionCacheScope, !Task.isCancelled else { return }
+        await AppSessionCache.shared.write(scope: scope, name: name, payload: payload)
     }
 
     func removeSessionCache(_ name: String) async {
-        for scope in sessionCacheScopes {
-            await AppSessionCache.shared.remove(scope: scope, name: name)
-        }
-        if isSiteSnapshotCacheName(name), let snapshotScope = siteSnapshotScope {
-            await AppSessionCache.shared.remove(scope: snapshotScope, name: name)
-        }
+        guard let scope = sessionCacheScope else { return }
+        await AppSessionCache.shared.remove(scope: scope, name: name)
     }
 
     func clearSessionCache() async {
-        for scope in sessionCacheScopes {
+        SitesViewModel.clearCachedSitesSnapshot()
+        if let scope = sessionCacheScope {
             await AppSessionCache.shared.clear(scope: scope)
         }
-        if let snapshotScope = siteSnapshotScope {
-            await AppSessionCache.shared.clear(scope: snapshotScope)
-        }
-        SitesViewModel.clearCachedSitesSnapshot()
     }
 
     func removeLoginRecord(_ record: LoginRecord) {
@@ -1984,38 +1954,18 @@ final class AppState: ObservableObject {
             && query["key"] == nil {
             throw APIError(statusCode: 400, message: "缺少缓存 key")
         }
-        let requestAccessToken = accessToken
         do {
-            let result = try await APIClient.shared.request(
-                baseURL: baseURL,
-                path: path,
-                method: method,
-                token: requestAccessToken,
-                query: query,
-                body: body,
-                timeoutInterval: timeoutInterval
-            )
-            return result
-        } catch let error as APIError where error.statusCode == 401 && retry && !refreshToken.isEmpty {
-            if !accessToken.isEmpty, accessToken != requestAccessToken {
-                return try await api(
-                    path,
+            return try await withSessionRequest(retry: retry) { server, token in
+                try await APIClient.shared.request(
+                    baseURL: server,
+                    path: path,
                     method: method,
+                    token: token,
                     query: query,
                     body: body,
-                    timeoutInterval: timeoutInterval,
-                    retry: false
+                    timeoutInterval: timeoutInterval
                 )
             }
-            try await refreshAccessToken()
-            return try await api(
-                path,
-                method: method,
-                query: query,
-                body: body,
-                timeoutInterval: timeoutInterval,
-                retry: false
-            )
         } catch {
             if isRequestCancellation(error) { throw error }
             await AppLogStore.shared.append(.error, "\(method.rawValue) \(path) 失败：\(error.localizedDescription)")
@@ -2029,23 +1979,12 @@ final class AppState: ObservableObject {
         parts: [MultipartPart],
         retry: Bool = true
     ) async throws -> Any {
-        let requestAccessToken = accessToken
         do {
-            let result = try await APIClient.shared.upload(
-                baseURL: baseURL,
-                path: path,
-                token: requestAccessToken,
-                fields: fields,
-                parts: parts
-            )
-            await AppLogStore.shared.append(.info, "POST \(path) 上传完成")
-            return result
-        } catch let error as APIError where error.statusCode == 401 && retry && !refreshToken.isEmpty {
-            if !accessToken.isEmpty, accessToken != requestAccessToken {
-                return try await upload(path, fields: fields, parts: parts, retry: false)
+            let result = try await withSessionRequest(retry: retry) { server, token in
+                try await APIClient.shared.upload(baseURL: server, path: path, token: token, fields: fields, parts: parts)
             }
-            try await refreshAccessToken()
-            return try await upload(path, fields: fields, parts: parts, retry: false)
+            recordAppLog(.info, "POST \(path) 上传完成")
+            return result
         } catch {
             if isRequestCancellation(error) { throw error }
             await AppLogStore.shared.append(.error, "POST \(path) 上传失败：\(error.localizedDescription)")
@@ -2060,29 +1999,57 @@ final class AppState: ObservableObject {
         body: [String: Any]? = nil,
         retry: Bool = true
     ) async throws -> (data: Data, fileName: String?) {
-        let requestAccessToken = accessToken
         do {
-            let result = try await APIClient.shared.download(
-                baseURL: baseURL,
-                path: path,
-                token: requestAccessToken,
-                query: query,
-                method: method,
-                body: body
-            )
-            await AppLogStore.shared.append(.info, "\(method.rawValue) \(path) 下载完成")
-            return result
-        } catch let error as APIError where error.statusCode == 401 && retry && !refreshToken.isEmpty {
-            if !accessToken.isEmpty, accessToken != requestAccessToken {
-                return try await download(path, query: query, method: method, body: body, retry: false)
+            let result = try await withSessionRequest(retry: retry) { server, token in
+                try await APIClient.shared.download(
+                    baseURL: server, path: path, token: token, query: query, method: method, body: body
+                )
             }
-            try await refreshAccessToken()
-            return try await download(path, query: query, method: method, body: body, retry: false)
+            recordAppLog(.info, "\(method.rawValue) \(path) 下载完成")
+            return result
         } catch {
             if isRequestCancellation(error) { throw error }
             await AppLogStore.shared.append(.error, "\(method.rawValue) \(path) 下载失败：\(error.localizedDescription)")
             throw error
         }
+    }
+
+    private func withSessionRequest<Result>(
+        retry: Bool,
+        operation: @MainActor (_ server: String, _ token: String) async throws -> Result
+    ) async throws -> Result {
+        let expectedSessionID = sessionID
+        let server = baseURL
+        let token = accessToken
+        do {
+            try Task.checkCancellation()
+            let result = try await operation(server, token)
+            try requireSession(expectedSessionID)
+            return result
+        } catch let error as APIError where error.statusCode == 401 && retry {
+            try requireSession(expectedSessionID)
+            guard !refreshToken.isEmpty else { throw error }
+            do {
+                if accessToken.isEmpty || accessToken == token {
+                    try await refreshAccessToken()
+                }
+                try requireSession(expectedSessionID)
+                let result = try await operation(server, accessToken)
+                try requireSession(expectedSessionID)
+                return result
+            } catch {
+                try requireSession(expectedSessionID)
+                throw error
+            }
+        } catch {
+            try requireSession(expectedSessionID)
+            throw error
+        }
+    }
+
+    private func requireSession(_ expectedSessionID: UUID) throws {
+        try Task.checkCancellation()
+        guard sessionID == expectedSessionID else { throw CancellationError() }
     }
 
     @discardableResult
@@ -2340,8 +2307,17 @@ final class AppState: ObservableObject {
     }
 
     private func loadProfile() async throws {
-        let nextProfile = try await fetchProfile(baseURL: baseURL, token: accessToken)
+        let expectedSessionID = sessionID
+        let nextProfile: UserProfile
+        do {
+            nextProfile = try await fetchProfile(baseURL: baseURL, token: accessToken)
+        } catch {
+            try requireSession(expectedSessionID)
+            throw error
+        }
+        try requireSession(expectedSessionID)
         profile = nextProfile
+        UserDefaults.standard.set(nextProfile.username, forKey: "harvest.sessionUsername")
         if selectedTab == 4 {
             selectedTab = nextProfile.isSuperuser ? 2 : 3
         }
@@ -2365,11 +2341,12 @@ final class AppState: ObservableObject {
     }
 
     func realtimeAccessToken() async throws -> String {
-        try Task.checkCancellation()
+        let expectedSessionID = sessionID
+        try requireSession(expectedSessionID)
         if !refreshToken.isEmpty, RealtimeTokenPolicy.needsRefresh(accessToken) {
             try await refreshAccessToken()
         }
-        try Task.checkCancellation()
+        try requireSession(expectedSessionID)
         return accessToken
     }
 
@@ -2381,6 +2358,7 @@ final class AppState: ObservableObject {
         guard !refreshToken.isEmpty else { throw APIError(statusCode: 401, message: "登录已过期") }
 
         let refreshID = UUID()
+        let expectedSessionID = sessionID
         let expectedBaseURL = baseURL
         let expectedRefreshToken = refreshToken
         let task = Task { [weak self] in
@@ -2400,6 +2378,7 @@ final class AppState: ObservableObject {
                 throw APIError(statusCode: 401, message: "登录已过期")
             }
             guard let self,
+                  self.sessionID == expectedSessionID,
                   self.baseURL == expectedBaseURL,
                   self.refreshToken == expectedRefreshToken else {
                 throw CancellationError()
@@ -2423,6 +2402,7 @@ final class AppState: ObservableObject {
     }
 
     private func clearSession() {
+        sessionID = UUID()
         accessTokenRefresh?.task.cancel()
         accessTokenRefresh = nil
         accessToken = ""
@@ -2459,53 +2439,13 @@ final class AppState: ObservableObject {
         return result
     }
 
-    private var sessionCacheScope: String? {
-        sessionCacheScopes.first
-    }
-
-    private func isSiteSnapshotCacheName(_ name: String) -> Bool {
-        name == "site.info.list" || name == "site.config.list"
-    }
-
-    private var siteSnapshotScope: String? {
-        guard !baseURL.isEmpty else { return nil }
-        return "\(normalizeServer(baseURL))|__site_snapshot__"
-    }
-
-    private var sessionCacheServerPrefixes: [String] {
-        guard !baseURL.isEmpty else { return [] }
-        let normalizedBaseURL = normalizeServer(baseURL)
-        return [baseURL, normalizedBaseURL].reduce(into: [String]()) { result, server in
-            let prefix = "\(server)|"
-            if !server.isEmpty, !result.contains(prefix) { result.append(prefix) }
-        }
-    }
-
-    // Login identifiers can differ from the username returned by /userinfo
-    // (case, email alias, or a legacy account name). Read all known aliases so
-    // a cold launch can still restore the cache written by an earlier session.
-    private var sessionCacheScopes: [String] {
-        guard !baseURL.isEmpty else { return [] }
-        let defaults = UserDefaults.standard
-        let storedUsername = defaults.string(forKey: "harvest.sessionUsername") ?? ""
-        let profileUsername = profile?.username ?? ""
-        let normalizedBaseURL = normalizeServer(baseURL)
-        let hintedScope = (defaults.dictionary(forKey: "harvest.sessionCacheScopes") as? [String: String])?[normalizedBaseURL]
-        let historyUsernames = loginHistory
-            .filter { normalizeServer($0.server) == normalizedBaseURL }
-            .map(\.username)
-        var usernames: [String] = [profileUsername, storedUsername] + historyUsernames
-        var seen = Set<String>()
-        usernames = usernames.compactMap { raw in
-            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !value.isEmpty, seen.insert(value).inserted else { return nil }
-            return value
-        }
-        var scopes = sessionCacheServerPrefixes.flatMap { prefix in usernames.map { "\(prefix)\($0)" } }
-        if let hintedScope, !hintedScope.isEmpty, !scopes.contains(hintedScope) {
-            scopes.insert(hintedScope, at: 0)
-        }
-        return scopes
+    var sessionCacheScope: String? {
+        guard hasStoredSession else { return nil }
+        let server = normalizeServer(baseURL)
+        let saved = UserDefaults.standard.string(forKey: "harvest.sessionUsername") ?? ""
+        let username = (profile?.username ?? saved).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !server.isEmpty, !username.isEmpty else { return nil }
+        return "\(accountCacheScopePrefix)\(server.utf8.count):\(server)|\(username.utf8.count):\(username)"
     }
 
     private func saveLoginRecord(server: String, username: String) {

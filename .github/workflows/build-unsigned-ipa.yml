@@ -72,6 +72,15 @@ jobs:
             -o "$RUNNER_TEMP/harvest-tracker-replacement-checks"
           "$RUNNER_TEMP/harvest-tracker-replacement-checks"
 
+      - name: Check App release metadata
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library \
+            Harvest/AppReleaseFeed.swift \
+            Tests/AppReleaseChecks.swift \
+            -o "$RUNNER_TEMP/harvest-app-release-checks"
+          "$RUNNER_TEMP/harvest-app-release-checks"
+
       - name: Build unsigned app
         env:
           DERIVED_DATA: ${{ runner.temp }}/HarvestDerivedData
@@ -94,6 +103,9 @@ jobs:
 
           APP_PATH="$DERIVED_DATA/Build/Products/Release-iphoneos/Harvest.app"
           test -d "$APP_PATH"
+          test -f "$APP_PATH/PRIVACY.md"
+          test -f "$APP_PATH/LICENSE"
+          test -f "$APP_PATH/THIRD_PARTY_NOTICES.md"
 
           EXTENSION_PATH="$APP_PATH/PlugIns/HarvestSafariExtension.appex"
           test -d "$EXTENSION_PATH"
@@ -177,16 +189,26 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
       - name: Download IPA artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: Harvest-unsigned-${{ github.run_number }}
           path: output
 
+      - name: Prepare release assets
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 Scripts/prepare_app_release.py "$RELEASE_TAG"
+
       - name: Publish tagged release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          generate_release_notes: true
+          body_path: output/release-notes.md
+          fail_on_unmatched_files: true
           files: |
             output/Harvest-unsigned.ipa
             output/Harvest-unsigned.ipa.sha256
+            output/update.json

@@ -10,6 +10,8 @@ Harvest 的 SwiftUI 客户端，与 `harvest_flutter` 共用后端。支持 iOS 
 2. 使用兼容的侧载工具为未签名 IPA 签名并安装。
 3. 打开 App，填写 Harvest 后端的 HTTP 或 HTTPS 地址并登录。
 
+安装后的版本可在「设置 → 关于 → App 更新」检查更新、查看记录和下载安装包。下载经 SHA-256 校验后，可通过系统分享交给签名工具。
+
 ## 功能
 
 - **仪表盘**　查看上传、下载、实时速度、月度对比和站点分布。卡片支持隐藏和排序，常用页面优先显示本地缓存。
@@ -27,19 +29,26 @@ Harvest 的 SwiftUI 客户端，与 `harvest_flutter` 共用后端。支持 iOS 
 ## 开发与构建
 
 - 使用 macOS 和 Xcode 26 或更高版本。打开 `Harvest.xcodeproj`，选择 `Harvest` 方案和模拟器。真机调试时配置 Apple 开发团队。
-- 推送 `main` 会触发未签名 IPA 构建，产物保留 30 天。推送 `v*` 标签时发布 Release 和 SHA-256 校验文件。[构建工作流](.github/workflows/build-unsigned-ipa.yml)
+- 推送 `main` 会触发未签名 IPA 构建，产物保留 30 天。发布标签使用 `v<版本号>` 或 `v<版本号>+<构建号>`，与 IPA 内版本一致。Release 会附上 IPA、SHA-256、`update.json` 和对应的更新日志。[构建工作流](.github/workflows/build-unsigned-ipa.yml)
 
 ## 最新更新
 
 **2026.1205.01 (304) · 2026-12-06**
 
+- App 更新接入本项目的 GitHub Releases，支持版本提醒、历史记录和校验后分享 IPA。
+- 修复账号切换时的请求重试和站点缓存隔离，补齐影视缓存脱敏。设置中新增隐私说明。
 - 消息按日期分组，支持筛选未读。站点、TG 签到和任务消息使用不同图标，摘要去掉重复标题。
 - 站点新增架构多选筛选，条件会保存在本机。
 - 影视资讯补齐 TMDB 最新电影与剧集，TMDB 列表、豆瓣热门及榜单支持加载后续页，豆瓣电影和剧集可分别选择标签。
 - 站点编辑新增一键复制与清空，覆盖用户 ID、用户名、邮箱、Passkey、Authkey、Cookie、LocalStorage、User-Agent 和代理地址。
+
+## 使用声明
+
+Harvest iOS 是独立客户端。第三方站点、服务及商标归各自权利人所有。请仅用于你有权访问的账号、服务器和资源，并遵守适用法律、版权和站点规则。软件按 [MIT 许可证](LICENSE) 的条款提供。
 
 ## 相关文档
 
 - [完整更新记录](CHANGELOG.md)
 - [功能迁移与验证清单](MIGRATION_AUDIT.md)
 - [第三方资源声明](THIRD_PARTY_NOTICES.md)
+- [隐私说明](PRIVACY.md)
