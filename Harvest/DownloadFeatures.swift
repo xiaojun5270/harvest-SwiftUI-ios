@@ -232,7 +232,14 @@ private func downloaderTorrentRows(_ value: Any, depth: Int = 0) -> [[String: An
     if let torrents = dictionary["torrents"] {
         if let rows = torrents as? [[String: Any]] { return rows }
         if let rows = torrents as? [String: Any] {
-            return rows.values.compactMap { $0 as? [String: Any] }
+            return rows.keys.sorted().compactMap { key in
+                guard var row = rows[key] as? [String: Any] else { return nil }
+                if row.string("hash", "hashString", "hash_string", "torrent_hash") == nil,
+                   row.int("id", "torrent_id") == nil {
+                    row["hash"] = key
+                }
+                return row
+            }
         }
     }
     for key in ["data", "result"] {
@@ -697,8 +704,16 @@ private func decodeTorrentItems(
     from value: Any,
     downloaderID: Int,
     downloaderCategory: String
-) -> [TorrentItem] {
-    let rows = jsonRows(value)
+) -> [TorrentItem]? {
+    let rows: [[String: Any]]
+    if let reportedRows = downloaderTorrentRows(value) {
+        rows = reportedRows
+    } else {
+        rows = jsonRows(value).filter {
+            $0.string("name", "title") != nil || $0.int("id", "torrent_id") != nil
+        }
+        guard !rows.isEmpty else { return nil }
+    }
     var items: [TorrentItem] = []
     items.reserveCapacity(rows.count)
     for source in rows {
@@ -814,6 +829,7 @@ private struct FilteredTorrentSnapshot: @unchecked Sendable {
 private struct DecodedTorrentSnapshot: @unchecked Sendable {
     let items: [TorrentItem]
     let signature: Int
+    let isComplete: Bool
 }
 
 private struct TorrentCacheRowsSnapshot: @unchecked Sendable {
@@ -864,7 +880,7 @@ private func torrentMatchesStatus(_ item: TorrentItem, status: String) -> Bool {
 
 private func filteredTorrents(_ snapshot: TorrentFilterSnapshot) -> [TorrentItem] {
     let criteria = snapshot.criteria
-    var result = snapshot.items.filter { item in
+    let result = snapshot.items.filter { item in
         let queryMatch = criteria.query.isEmpty || item.name.localizedCaseInsensitiveContains(criteria.query)
         let downloaderMatch = criteria.downloaderID == 0 || item.downloaderID == criteria.downloaderID
         let categoryMatch = criteria.category.isEmpty || torrentMatchesCategory(item, category: criteria.category)
@@ -877,69 +893,45 @@ private func filteredTorrents(_ snapshot: TorrentFilterSnapshot) -> [TorrentItem
             && siteMatch
             && torrentMatchesStatus(item, status: criteria.status)
     }
-    result.sort { left, right in
-        let comparison: Int
-        switch criteria.sortField {
-        case .queuePosition:
-            comparison = compareTorrentValues(left.queuePosition, right.queuePosition)
-        case .name:
-            comparison = left.name.localizedCaseInsensitiveCompare(right.name).rawValue
-        case .selectedSize:
-            comparison = compareTorrentValues(left.size, right.size)
-        case .totalSize:
-            comparison = compareTorrentValues(left.totalSize, right.totalSize)
-        case .progress:
-            comparison = compareTorrentValues(left.progress, right.progress)
-        case .status:
-            comparison = compareTorrentValues(torrentStatusCode(left), torrentStatusCode(right))
-        case .seeds:
-            comparison = compareTorrentValues(left.seedCount, right.seedCount)
-        case .peers:
-            comparison = compareTorrentValues(left.peerCount, right.peerCount)
-        case .downloadSpeed:
-            comparison = compareTorrentValues(left.downloadSpeed, right.downloadSpeed)
-        case .uploadSpeed:
-            comparison = compareTorrentValues(left.uploadSpeed, right.uploadSpeed)
-        case .eta:
-            comparison = compareTorrentValues(torrentETA(left), torrentETA(right))
-        case .ratio:
-            comparison = compareTorrentValues(left.ratio, right.ratio)
-        case .category:
-            comparison = torrentCategorySortText(left)
-                .localizedCaseInsensitiveCompare(torrentCategorySortText(right)).rawValue
-        case .tags:
-            comparison = left.tags.joined(separator: ", ")
-                .localizedCaseInsensitiveCompare(right.tags.joined(separator: ", ")).rawValue
-        case .addedDate:
-            comparison = compareTorrentValues(left.addedTimestamp, right.addedTimestamp)
-        case .completedDate:
-            comparison = compareTorrentValues(left.completedTimestamp, right.completedTimestamp)
-        case .tracker:
-            comparison = left.tracker.localizedCaseInsensitiveCompare(right.tracker).rawValue
-        case .speedLimit:
-            comparison = compareTorrentValues(torrentSpeedLimitSortValue(left), torrentSpeedLimitSortValue(right))
-        case .downloaded:
-            comparison = compareTorrentValues(left.downloaded, right.downloaded)
-        case .uploaded:
-            comparison = compareTorrentValues(left.uploaded, right.uploaded)
-        case .sessionTransfer:
-            comparison = compareTorrentValues(
-                left.sessionDownloaded + left.sessionUploaded,
-                right.sessionDownloaded + right.sessionUploaded
-            )
-        case .savePath:
-            comparison = left.savePath.localizedCaseInsensitiveCompare(right.savePath).rawValue
-        case .ratioLimit:
-            comparison = compareTorrentValues(left.ratioLimit, right.ratioLimit)
-        case .lastSeenComplete:
-            comparison = compareTorrentValues(left.lastSeenCompleteTimestamp, right.lastSeenCompleteTimestamp)
-        case .activityDate:
-            comparison = compareTorrentValues(left.activityTimestamp, right.activityTimestamp)
-        }
-        if comparison == 0 { return left.id < right.id }
-        return criteria.sortAscending ? comparison < 0 : comparison > 0
+    func ordered<Key>(by key: (TorrentItem) -> Key, comparing compare: (Key, Key) -> Int) -> [TorrentItem] {
+        result.map { (item: $0, key: key($0)) }.sorted { left, right in
+            let comparison = compare(left.key, right.key)
+            if comparison == 0 { return left.item.id < right.item.id }
+            return criteria.sortAscending ? comparison < 0 : comparison > 0
+        }.map { $0.item }
     }
-    return result
+
+    func compareText(_ left: String, _ right: String) -> Int {
+        left.localizedCaseInsensitiveCompare(right).rawValue
+    }
+
+    switch criteria.sortField {
+    case .queuePosition: return ordered(by: \.queuePosition, comparing: compareTorrentValues)
+    case .name: return ordered(by: \.name, comparing: compareText)
+    case .selectedSize: return ordered(by: \.size, comparing: compareTorrentValues)
+    case .totalSize: return ordered(by: \.totalSize, comparing: compareTorrentValues)
+    case .progress: return ordered(by: \.progress, comparing: compareTorrentValues)
+    case .status: return ordered(by: torrentStatusCode, comparing: compareTorrentValues)
+    case .seeds: return ordered(by: \.seedCount, comparing: compareTorrentValues)
+    case .peers: return ordered(by: \.peerCount, comparing: compareTorrentValues)
+    case .downloadSpeed: return ordered(by: \.downloadSpeed, comparing: compareTorrentValues)
+    case .uploadSpeed: return ordered(by: \.uploadSpeed, comparing: compareTorrentValues)
+    case .eta: return ordered(by: torrentETA, comparing: compareTorrentValues)
+    case .ratio: return ordered(by: \.ratio, comparing: compareTorrentValues)
+    case .category: return ordered(by: torrentCategorySortText, comparing: compareText)
+    case .tags: return ordered(by: { $0.tags.joined(separator: ", ") }, comparing: compareText)
+    case .addedDate: return ordered(by: \.addedTimestamp, comparing: compareTorrentValues)
+    case .completedDate: return ordered(by: \.completedTimestamp, comparing: compareTorrentValues)
+    case .tracker: return ordered(by: \.tracker, comparing: compareText)
+    case .speedLimit: return ordered(by: torrentSpeedLimitSortValue, comparing: compareTorrentValues)
+    case .downloaded: return ordered(by: \.downloaded, comparing: compareTorrentValues)
+    case .uploaded: return ordered(by: \.uploaded, comparing: compareTorrentValues)
+    case .sessionTransfer: return ordered(by: { $0.sessionDownloaded + $0.sessionUploaded }, comparing: compareTorrentValues)
+    case .savePath: return ordered(by: \.savePath, comparing: compareText)
+    case .ratioLimit: return ordered(by: \.ratioLimit, comparing: compareTorrentValues)
+    case .lastSeenComplete: return ordered(by: \.lastSeenCompleteTimestamp, comparing: compareTorrentValues)
+    case .activityDate: return ordered(by: \.activityTimestamp, comparing: compareTorrentValues)
+    }
 }
 
 @MainActor
@@ -974,6 +966,8 @@ final class DownloadsViewModel: ObservableObject {
         }
     }
     @Published var isLoading = true
+    @Published private(set) var torrentLoadError: String?
+    private var isFetchingDownloaders = false
     @Published var query = "" {
         didSet { if query != oldValue { filterInputsDidChange(debounced: true) } }
     }
@@ -1009,6 +1003,9 @@ final class DownloadsViewModel: ObservableObject {
     @Published private(set) var speedHistory: [DownloaderSpeedSample] = []
     @Published private var derived = TorrentDerivedState()
     private var speedWatchTask: Task<Void, Never>?
+    private var speedFlushTask: Task<Void, Never>?
+    private let speedClock = ContinuousClock()
+    private var lastSpeedPublication: ContinuousClock.Instant?
     private var speedWatchTaskID: UUID?
     private var downloaderWatchTasks: [Int: Task<Void, Never>] = [:]
     private var downloaderWatchTokens: [Int: UUID] = [:]
@@ -1061,6 +1058,7 @@ final class DownloadsViewModel: ObservableObject {
 
     deinit {
         speedWatchTask?.cancel()
+        speedFlushTask?.cancel()
         downloaderWatchTasks.values.forEach { $0.cancel() }
         countdownTask?.cancel()
         cacheWriteTask?.cancel()
@@ -1250,7 +1248,13 @@ final class DownloadsViewModel: ObservableObject {
     }
 
     func load(_ appState: AppState) async {
+        guard !isFetchingDownloaders else { return }
+        isFetchingDownloaders = true
+        defer { isFetchingDownloaders = false }
+        let session = appState.sessionID
         await prepareCachedData(appState)
+        guard appState.sessionID == session, !Task.isCancelled else { return }
+        torrentLoadError = nil
         isLoading = includesTorrentData ? torrents.isEmpty : downloaders.isEmpty
         defer {
             isLoading = false
@@ -1313,9 +1317,9 @@ final class DownloadsViewModel: ObservableObject {
                                 operation: { await worker.value },
                                 onCancel: { worker.cancel() }
                             )
-                            return (downloaderID, items, nil)
+                            return (downloaderID, items, items == nil ? "下载器未返回有效的种子列表" : nil)
                         } catch {
-                            return (downloaderID, nil, error.localizedDescription)
+                            return (downloaderID, nil, isRequestCancellation(error) ? nil : error.localizedDescription)
                         }
                     }
                 }
@@ -1323,21 +1327,33 @@ final class DownloadsViewModel: ObservableObject {
                 for await value in group { values.append(value) }
                 return values
             }
+            guard appState.sessionID == session, !Task.isCancelled else { return }
             for (downloaderID, items, errorMessage) in loads {
                 if let items {
                     successfulDownloaderLoads += 1
                     collected.append(contentsOf: items)
                 } else {
                     firstDownloaderError = firstDownloaderError ?? errorMessage
-                    collected.append(contentsOf: previousTorrents.filter { $0.downloaderID == downloaderID })
+                    let current = torrents.filter { $0.downloaderID == downloaderID }
+                    collected.append(contentsOf: current.isEmpty
+                        ? previousTorrents.filter { $0.downloaderID == downloaderID } : current)
                 }
             }
-            torrents = collected
+            if !torrents.elementsEqual(collected, by: { previous, incoming in
+                previous.id == incoming.id && NSDictionary(dictionary: previous.raw).isEqual(to: incoming.raw)
+            }) {
+                torrents = collected
+                for (downloaderID, items, _) in loads where items != nil {
+                    torrentSnapshotSignatures.removeValue(forKey: downloaderID)
+                }
+            }
             if successfulDownloaderLoads == 0,
                !enabledDownloaders.isEmpty,
                let firstDownloaderError {
-                if previousTorrents.isEmpty { appState.presentedError = firstDownloaderError }
-                else { recordAppLog(.warning, "下载器实时数据不可用，继续显示缓存：\(firstDownloaderError)") }
+                torrentLoadError = firstDownloaderError
+                if !torrents.isEmpty {
+                    recordAppLog(.warning, "下载器实时数据不可用，继续显示现有任务：\(firstDownloaderError)")
+                }
             }
             if sites.isEmpty {
                 do {
@@ -1366,9 +1382,10 @@ final class DownloadsViewModel: ObservableObject {
         } catch {
             guard !isRequestCancellation(error) else { return }
             usingCachedData = !downloaders.isEmpty || !torrents.isEmpty
+            if includesTorrentData { torrentLoadError = error.localizedDescription }
             if usingCachedData {
                 recordAppLog(.warning, "下载页刷新失败，继续显示缓存：\(error.localizedDescription)")
-            } else {
+            } else if !includesTorrentData {
                 appState.presentedError = error.localizedDescription
             }
         }
@@ -1776,6 +1793,7 @@ final class DownloadsViewModel: ObservableObject {
 
     private func downloadCommandLabels(qbCommand: String, trCommand: String) -> (title: String, success: String) {
         let command = "\(qbCommand) \(trCommand)".lowercased()
+        if qbCommand == "edit_tracker" { return ("正在修改 Tracker", "Tracker 已修改") }
         if command.contains("resume") || command.contains("start") { return ("正在开始下载任务", "下载任务已开始") }
         if command.contains("pause") || command.contains("stop") { return ("正在暂停下载任务", "下载任务已暂停") }
         if command.contains("delete") || command.contains("remove") { return ("正在删除下载任务", "下载任务已删除") }
@@ -2127,6 +2145,9 @@ final class DownloadsViewModel: ObservableObject {
         countdownTask = nil
         speedWatchTask?.cancel()
         speedWatchTask = nil
+        speedFlushTask?.cancel()
+        speedFlushTask = nil
+        lastSpeedPublication = nil
         speedWatchTaskID = nil
         downloaderWatchTasks.values.forEach { $0.cancel() }
         downloaderWatchTasks = [:]
@@ -2250,6 +2271,28 @@ final class DownloadsViewModel: ObservableObject {
         // previous entries, matching the Flutter provider's state merge, so a
         // partial frame cannot make another card appear frozen or offline.
         latestDownloaderSpeedValues.merge(liveByKey) { _, incoming in incoming }
+        let now = speedClock.now
+        if let lastSpeedPublication {
+            let deadline = lastSpeedPublication.advanced(by: .seconds(1))
+            if now < deadline {
+                guard speedFlushTask == nil else { return }
+                speedFlushTask = Task { [weak self] in
+                    do { try await Task.sleep(until: deadline, clock: ContinuousClock()) }
+                    catch { return }
+                    guard let self, self.isWatching, !Task.isCancelled else { return }
+                    self.speedFlushTask = nil
+                    self.publishSpeedValues(appState)
+                }
+                return
+            }
+        }
+        speedFlushTask?.cancel()
+        speedFlushTask = nil
+        publishSpeedValues(appState)
+    }
+
+    private func publishSpeedValues(_ appState: AppState) {
+        lastSpeedPublication = speedClock.now
         applyLatestDownloaderSpeedValues(appState: appState)
         scheduleCountRefresh(appState)
     }
@@ -2296,8 +2339,8 @@ final class DownloadsViewModel: ObservableObject {
             changed = true
         }
         if matchedLiveStatus, !includesTorrentData {
-            usingCachedData = false
-            cachedAt = nil
+            if usingCachedData { usingCachedData = false }
+            if cachedAt != nil { cachedAt = nil }
         }
         if matchedLiveStatus {
             appendSpeedSample(from: changed ? updated : downloaders)
@@ -2384,30 +2427,22 @@ final class DownloadsViewModel: ObservableObject {
                             row["name"] != nil || row["hash"] != nil || row["state"] != nil
                         }
                     guard hasExplicitSnapshot || looksLikeDirectSnapshot else { continue }
-                    guard JSONSerialization.isValidJSONObject(payload),
-                          let payloadData = try? JSONSerialization.data(withJSONObject: payload) else { continue }
+                    let update = TorrentRawResponse(value: payload)
                     let downloaderID = downloader.id
                     let downloaderCategory = downloader.category
                     let worker = Task.detached(priority: .utility) { () -> DecodedTorrentSnapshot? in
                         guard !Task.isCancelled,
-                              let value = try? JSONSerialization.jsonObject(
-                                  with: payloadData,
-                                  options: [.fragmentsAllowed]
+                              let items = decodeTorrentItems(
+                                from: update.value, downloaderID: downloaderID, downloaderCategory: downloaderCategory
                               ) else {
                             return nil
                         }
-                        let rows = jsonRows(value)
-                        var items: [TorrentItem] = []
-                        items.reserveCapacity(rows.count)
-                        for source in rows {
-                            guard !Task.isCancelled else { return nil }
-                            var row = source
-                            row["downloader_id"] = downloaderID
-                            row["downloader_category"] = downloaderCategory
-                            items.append(TorrentItem(row))
-                        }
+                        let root = jsonDictionary(update.value) ?? [:]
+                        let declaredTotal = downloaderTotalMetricInt(root, category: downloaderCategory)
+                        let isComplete = declaredTotal.map { $0 > 0 && Set(items.map(\.id)).count == $0 } ?? false
                         var hasher = Hasher()
                         hasher.combine(items.count)
+                        hasher.combine(isComplete)
                         for item in items {
                             guard !Task.isCancelled else { return nil }
                             hasher.combine(item.id)
@@ -2431,9 +2466,13 @@ final class DownloadsViewModel: ObservableObject {
                             hasher.combine(item.lastSeenCompleteTimestamp)
                             hasher.combine(item.category)
                             hasher.combine(item.tags)
+                            hasher.combine(item.savePath)
+                            hasher.combine(item.trackerURLs)
+                            hasher.combine(item.downloaded)
+                            hasher.combine(item.uploaded)
                             hasher.combine(item.errorText)
                         }
-                        return DecodedTorrentSnapshot(items: items, signature: hasher.finalize())
+                        return DecodedTorrentSnapshot(items: items, signature: hasher.finalize(), isComplete: isComplete)
                     }
                     let snapshot = await withTaskCancellationHandler(
                         operation: { await worker.value },
@@ -2443,8 +2482,7 @@ final class DownloadsViewModel: ObservableObject {
                           reference.value?.isCurrentWatch(downloader.id, token: token) == true else { return }
                     guard let snapshot else { continue }
                     reference.value?.applyTorrentSnapshot(
-                        snapshot.items,
-                        signature: snapshot.signature,
+                        snapshot,
                         downloaderID: downloader.id,
                         appState: appState
                     )
@@ -2478,23 +2516,28 @@ final class DownloadsViewModel: ObservableObject {
     }
 
     private func applyTorrentSnapshot(
-        _ incoming: [TorrentItem],
-        signature: Int,
+        _ snapshot: DecodedTorrentSnapshot,
         downloaderID: Int,
         appState: AppState
     ) {
-        guard torrentSnapshotSignatures[downloaderID] != signature else { return }
-        torrentSnapshotSignatures[downloaderID] = signature
+        guard !snapshot.items.isEmpty else { return }
+        if torrentLoadError != nil { torrentLoadError = nil }
+        guard torrentSnapshotSignatures[downloaderID] != snapshot.signature else { return }
+        torrentSnapshotSignatures[downloaderID] = snapshot.signature
         let previousByID = Dictionary(
             torrents.lazy
                 .filter { $0.downloaderID == downloaderID }
                 .map { ($0.id, $0) },
             uniquingKeysWith: { current, _ in current }
         )
-        let mergedIncoming = incoming.map { item in
-            mergingTorrentSnapshotMetrics(item, previous: previousByID[item.id])
+        var seen = Set<String>()
+        let mergedIncoming = snapshot.items.compactMap { item -> TorrentItem? in
+            guard seen.insert(item.id).inserted else { return nil }
+            return mergingTorrentSnapshotMetrics(item, previous: previousByID[item.id])
         }
-        var updated = torrents.filter { $0.downloaderID != downloaderID }
+        var updated = torrents.filter { item in
+            item.downloaderID != downloaderID || (!snapshot.isComplete && !seen.contains(item.id))
+        }
         updated.append(contentsOf: mergedIncoming)
         torrents = updated
         scheduleCachePersistence(appState)
@@ -2524,10 +2567,9 @@ final class DownloadsViewModel: ObservableObject {
     }
 
     private func appendSpeedSample(from items: [DownloaderItem]) {
-        guard !includesTorrentData else { return }
         let now = Date()
         if let lastSpeedSampleAt,
-           now.timeIntervalSince(lastSpeedSampleAt) < TimeInterval(max(1, refreshInterval)) {
+           now.timeIntervalSince(lastSpeedSampleAt) < TimeInterval(DownloaderRefreshDefaults.speedInterval) {
             return
         }
         let enabled = items.filter(\.enabled)
@@ -3627,6 +3669,11 @@ struct TorrentListView: View {
                 torrentStatusStrip
                 if model.isLoading && model.filtered.isEmpty {
                     LoadingState()
+                } else if model.torrents.isEmpty, let error = model.torrentLoadError {
+                    EmptyState(icon: "exclamationmark.triangle", title: "种子列表加载失败", detail: error, actionTitle: "重试") {
+                        Task { await refreshTorrents() }
+                    }
+                    .frame(minHeight: 280)
                 } else if model.filtered.isEmpty {
                     EmptyState(
                         icon: "tray",
@@ -3798,10 +3845,18 @@ struct TorrentListView: View {
     @MainActor private func refreshTorrents() async {
         await appState.runManualRefresh(title: "正在刷新种子列表", successMessage: "种子列表已更新") {
             await model.load(appState)
+            if let error = model.torrentLoadError { appState.presentedError = error }
         }
     }
 
     private var torrentSummary: some View {
+        let active = model.downloaders.first { $0.id == initialDownloader.id && $0.hasLiveStatus }
+        let download = active?.downloadSpeed ?? downloaderTorrents.reduce(0) { $0 + $1.downloadSpeed }
+        let upload = active?.uploadSpeed ?? downloaderTorrents.reduce(0) { $0 + $1.uploadSpeed }
+        return torrentSummary(download: download, upload: upload)
+    }
+
+    private func torrentSummary(download: Double, upload: Double) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -3813,12 +3868,16 @@ struct TorrentListView: View {
                 }
                 Spacer(minLength: 8)
                 HStack(spacing: 10) {
-                    Label(formatSpeed(downloaderTorrents.reduce(0) { $0 + $1.downloadSpeed }), systemImage: "arrow.down")
+                    Label(formatSpeed(download), systemImage: "arrow.down")
                         .foregroundStyle(HarvestTheme.blue)
-                    Label(formatSpeed(downloaderTorrents.reduce(0) { $0 + $1.uploadSpeed }), systemImage: "arrow.up")
+                    Label(formatSpeed(upload), systemImage: "arrow.up")
                         .foregroundStyle(HarvestTheme.green)
                 }
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            }
+            if model.speedHistory.count > 1 {
+                TorrentSpeedTrend(samples: model.speedHistory)
+                    .equatable()
             }
             HStack(spacing: 5) {
                 summaryMetric("下载中", value: "\(downloaderTorrents.filter { $0.downloadSpeed > 0 }.count)", color: HarvestTheme.blue)
@@ -3897,6 +3956,27 @@ struct TorrentListView: View {
             interval: refreshInterval,
             duration: refreshDuration
         )
+    }
+}
+
+private struct TorrentSpeedTrend: View, Equatable {
+    let samples: [DownloaderSpeedSample]
+
+    static func == (left: Self, right: Self) -> Bool {
+        left.samples.last?.id == right.samples.last?.id
+    }
+
+    var body: some View {
+        Chart(samples) { sample in
+            LineMark(x: .value("时间", sample.date), y: .value("速度", sample.download), series: .value("线路", "下载"))
+                .foregroundStyle(HarvestTheme.blue)
+            LineMark(x: .value("时间", sample.date), y: .value("速度", sample.upload), series: .value("线路", "上传"))
+                .foregroundStyle(HarvestTheme.green)
+        }
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .frame(height: 26)
+        .accessibilityLabel("下载与上传速度趋势")
     }
 }
 
@@ -4646,9 +4726,13 @@ struct TorrentDetailSheet: View {
     let item: TorrentItem
     @ObservedObject var model: DownloadsViewModel
     @State private var detail: [String: Any]?
-    @State private var isLoading = true
+    @State private var isLoading = false
     @State private var loadError = ""
     @State private var selectedTab = TorrentDetailTab.overview
+    @State private var showsTrackerEditor = false
+    @State private var originalTracker = ""
+    @State private var editedTracker = ""
+    @State private var isEditingTracker = false
 
     var body: some View {
         NavigationStack {
@@ -4678,6 +4762,18 @@ struct TorrentDetailSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
             .safeAreaInset(edge: .bottom) { actionBar }
+            .alert("修改 Tracker", isPresented: $showsTrackerEditor) {
+                TextField("完整 Tracker 地址", text: $editedTracker)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("保存") {
+                    let original = originalTracker
+                    let updated = editedTracker.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task { await saveTracker(from: original, to: updated) }
+                }
+                .disabled(!isTorrentTrackerAddress(editedTracker) || editedTracker == originalTracker)
+                Button("取消", role: .cancel) {}
+            }
             .task { await load() }
             .overlay {
                 if isLoading && detail == nil {
@@ -4691,47 +4787,21 @@ struct TorrentDetailSheet: View {
     }
 
     private var detailHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 7) {
             Text(item.name)
                 .font(.headline.weight(.semibold))
                 .lineLimit(2)
-            TorrentStateProgressBar(
-                progress: normalizedProgress(item.progress),
-                colors: item.hasError
-                    ? [HarvestTheme.coral, Color.red]
-                    : [HarvestTheme.blue, HarvestTheme.green]
-            )
-            HStack(spacing: 8) {
-                detailHeaderMetric("状态", value: item.status, color: item.hasError ? HarvestTheme.coral : HarvestTheme.blue)
-                detailHeaderMetric("下载", value: formatSpeed(item.downloadSpeed), color: HarvestTheme.blue)
-                detailHeaderMetric("上传", value: formatSpeed(item.uploadSpeed), color: HarvestTheme.green)
-                detailHeaderMetric("分享率", value: String(format: "%.2f", item.ratio), color: HarvestTheme.amber)
-            }
             if !loadError.isEmpty {
                 Label(loadError, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(HarvestTheme.coral)
             }
         }
-        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
         .overlay(alignment: .bottom) { Divider() }
-    }
-
-    private func detailHeaderMetric(_ label: String, value: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(value)
-                .font(.caption.weight(.bold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .foregroundStyle(color)
-            Text(label)
-                .font(.system(size: 9))
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-        .padding(.horizontal, 7)
-        .background(color.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     @ViewBuilder
@@ -4751,11 +4821,17 @@ struct TorrentDetailSheet: View {
     private var overviewList: some View {
         List {
             Section("任务") {
+                LabeledContent("状态", value: item.status)
                 LabeledContent("进度", value: "\(clampedInt(normalizedProgress(item.progress) * 100))%")
                 LabeledContent("大小", value: formatBytes(item.size))
                 if let totalSize, totalSize > 0 { LabeledContent("总大小", value: formatBytes(totalSize)) }
                 LabeledContent("种子 / 用户", value: "\(item.seedCount) / \(item.peerCount)")
                 LabeledContent("队列位置", value: item.queuePosition > 0 ? "#\(item.queuePosition)" : "-")
+            }
+            Section("传输") {
+                LabeledContent("下载速度", value: formatSpeed(item.downloadSpeed))
+                LabeledContent("上传速度", value: formatSpeed(item.uploadSpeed))
+                LabeledContent("分享率", value: String(format: "%.2f", item.ratio))
             }
             Section("存储与归类") {
                 if !item.siteHint.isEmpty {
@@ -4802,6 +4878,21 @@ struct TorrentDetailSheet: View {
                 Text(host).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Spacer()
                 if !status.isEmpty { Text(status).font(.caption2).foregroundStyle(.secondary) }
+                if let address = tracker.string("announce", "url", "tracker"), isTorrentTrackerAddress(address),
+                   tracker.bool("isBackup", "is_backup") != true {
+                    Button {
+                        originalTracker = address.trimmingCharacters(in: .whitespacesAndNewlines)
+                        editedTracker = originalTracker
+                        showsTrackerEditor = true
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.subheadline)
+                            .frame(width: 34, height: 30)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isEditingTracker)
+                    .accessibilityLabel("修改 Tracker")
+                }
             }
             Text(url).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(2)
             HStack(spacing: 14) {
@@ -4943,18 +5034,49 @@ struct TorrentDetailSheet: View {
 
     @MainActor
     private func load() async {
-        guard !isLoading || detail == nil else { return }
+        guard !isLoading else { return }
         isLoading = true
         loadError = ""
         defer { isLoading = false }
         guard item.downloaderID > 0 else { return }
         do {
-            detail = jsonPayloadDictionary(try await appState.api(
+            let raw = try await appState.api(
                 "\(APIPath.downloaderTorrentDetail)\(item.downloaderID)",
                 query: ["torrent_hash": item.torrentHash]
-            ))
+            )
+            guard let updated = jsonPayloadDictionary(raw), !updated.isEmpty else {
+                loadError = "种子详情返回空数据"
+                return
+            }
+            detail = updated
         } catch {
+            guard !isRequestCancellation(error) else { return }
             loadError = "加载详情失败：\(error.localizedDescription)"
+        }
+    }
+
+    @MainActor private func saveTracker(from original: String, to updated: String) async {
+        guard !isEditingTracker, original != updated,
+              isTorrentTrackerAddress(original), isTorrentTrackerAddress(updated) else { return }
+        var transmissionOptions: [String: Any] = [:]
+        if downloaderIsTransmission(item.downloaderCategory) {
+            let addresses = trackers.compactMap { row in
+                row.string("announce", "url", "tracker")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            }.filter(isTorrentTrackerAddress)
+            guard addresses.contains(original) else { return }
+            transmissionOptions["tracker_list"] = addresses.map { $0 == original ? updated : $0 }
+        }
+        isEditingTracker = true
+        defer { isEditingTracker = false }
+        if await model.execute(
+            appState,
+            torrents: [item],
+            qbCommand: "edit_tracker",
+            trCommand: "change_torrent",
+            qbExtra: ["origUrl": original, "newUrl": updated],
+            trExtra: transmissionOptions
+        ) {
+            await load()
         }
     }
 
@@ -5149,6 +5271,14 @@ private func isVirtualTorrentTracker(_ tracker: [String: Any]) -> Bool {
         let normalized = lowered.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
         return normalized == "dht" || normalized == "pex" || normalized == "lsd"
     }
+}
+
+private func isTorrentTrackerAddress(_ value: String) -> Bool {
+    let address = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !address.contains(where: \.isWhitespace),
+          let url = URLComponents(string: address), let host = url.host, !host.isEmpty,
+          let scheme = url.scheme?.lowercased() else { return false }
+    return ["http", "https", "udp", "ws", "wss"].contains(scheme)
 }
 
 private struct AddTorrentCategoryOption: Identifiable {

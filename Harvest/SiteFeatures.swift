@@ -204,8 +204,8 @@ private func siteSignHistoryText(_ row: [String: Any]) -> String {
     return String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-private struct SiteFastSnapshotWriteRequest: @unchecked Sendable {
-    let rows: [[String: Any]]
+private struct SiteFastSnapshotWriteRequest: Sendable {
+    let sites: [SiteItem]
     let accountScope: String
     let cachedAt: Date
     let generation: Int
@@ -271,10 +271,11 @@ private actor SiteFastSnapshotWriter {
             try? await Task.sleep(for: .milliseconds(120))
             guard let request = pending else { continue }
             pending = nil
-            guard request.generation >= minimumValidGeneration,
-                  JSONSerialization.isValidJSONObject(request.rows),
+            guard request.generation >= minimumValidGeneration else { continue }
+            let rows = request.sites.map { SitesViewModel.siteFastSnapshotRow($0) }
+            guard JSONSerialization.isValidJSONObject(rows),
                   let rowsPayload = try? JSONSerialization.data(
-                    withJSONObject: request.rows,
+                    withJSONObject: rows,
                     options: [.sortedKeys]
                   ) else { continue }
 
@@ -282,11 +283,11 @@ private actor SiteFastSnapshotWriter {
             let object: [String: Any] = [
                 "account": request.accountScope,
                 "cachedAt": request.cachedAt.timeIntervalSince1970,
-                "rows": request.rows
+                "rows": rows
             ]
             guard JSONSerialization.isValidJSONObject(object),
                   let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
-                recordAppLog(.warning, "站点快照写入失败：数据不是有效 JSON（\(request.rows.count) 行）")
+                recordAppLog(.warning, "站点快照写入失败：数据不是有效 JSON（\(rows.count) 行）")
                 continue
             }
             guard request.generation >= minimumValidGeneration else { continue }
@@ -294,7 +295,7 @@ private actor SiteFastSnapshotWriter {
             lastPersistedGeneration = request.generation
             lastPersistedAccountScope = request.accountScope
             lastRowsPayload = rowsPayload
-            recordAppLog(.info, "站点快照已写入：\(request.rows.count) 个站点，\(data.count) 字节")
+            recordAppLog(.info, "站点快照已写入：\(rows.count) 个站点，\(data.count) 字节")
         }
     }
 }
@@ -423,7 +424,6 @@ private struct SiteBrowserTarget: Identifiable {
 @MainActor
 final class SitesViewModel: ObservableObject {
     private static var fastSnapshotMemory: [String: FastSnapshot] = [:]
-    private static var fastSnapshotSitesMemory: [String: [SiteItem]] = [:]
     // Invalidating the cache advances this generation so an in-flight
     // background write cannot restore data that the user just cleared.
     private static var fastSnapshotWriteGeneration = 0
@@ -734,8 +734,8 @@ final class SitesViewModel: ObservableObject {
         await Self.preloadFastSnapshot(for: scope)
         guard appState.sessionID == session, appState.sessionCacheScope == scope,
               sites.isEmpty, !Task.isCancelled,
-              let snapshot = Self.fastSnapshotMemory[scope],
-              let restoredSites = Self.fastSnapshotSitesMemory[scope] else { return }
+              let snapshot = Self.fastSnapshotMemory[scope] else { return }
+        let restoredSites = snapshot.sites
         suppressFilteredSitesRebuild = true
         sites = restoredSites
         cachedAt = snapshot.cachedAt
@@ -983,10 +983,9 @@ final class SitesViewModel: ObservableObject {
                     rebuildFilteredSites()
                     isLoading = false
                     Self.writeFastSnapshot(
-                        rows.map { Self.siteFastSnapshotRow($0) },
+                        rows,
                         for: accountScope,
-                        cachedAt: cachedSites.cachedAt,
-                        sites: rows
+                        cachedAt: cachedSites.cachedAt
                     )
                     // Give SwiftUI a render opportunity before the larger
                     // website configuration snapshot is decoded.
@@ -1185,10 +1184,9 @@ final class SitesViewModel: ObservableObject {
                     isLoading = false
                 }
                 Self.writeFastSnapshot(
-                    loadedSites.map { Self.siteFastSnapshotRow($0) },
+                    loadedSites,
                     for: accountScope,
-                    cachedAt: Date(),
-                    sites: loadedSites
+                    cachedAt: Date()
                 )
                 if deferVisibleUpdate {
                     // Do not keep UIRefreshControl active while JSON encoding
@@ -1364,30 +1362,20 @@ final class SitesViewModel: ObservableObject {
         }
     }
 
-    private struct FastSnapshot: @unchecked Sendable {
-        let rows: [[String: Any]]
+    private struct FastSnapshot: Sendable {
+        let sites: [SiteItem]
         let cachedAt: Date
     }
 
     static func cachedSitesSnapshot(for accountScope: String?) -> [SiteItem] {
         guard let accountScope, let snapshot = fastSnapshotMemory[accountScope],
               Date().timeIntervalSince(snapshot.cachedAt) <= 180 * 24 * 60 * 60 else { return [] }
-        return fastSnapshotSitesMemory[accountScope] ?? []
+        return snapshot.sites
     }
 
     static func preloadFastSnapshot(for accountScope: String?) async {
-        let generation = fastSnapshotWriteGeneration
-        guard let accountScope,
-              cachedSitesSnapshot(for: accountScope).isEmpty,
-              let snapshot = await readFastSnapshot(for: accountScope),
-              fastSnapshotWriteGeneration == generation, !Task.isCancelled else { return }
-        let rows = snapshot.rows
-        let sites = await Task.detached(priority: .utility) {
-            rows.map(SiteItem.init)
-        }.value
-        guard fastSnapshotWriteGeneration == generation, !Task.isCancelled,
-              fastSnapshotMemory[accountScope]?.cachedAt == snapshot.cachedAt else { return }
-        fastSnapshotSitesMemory[accountScope] = sites
+        guard let accountScope, !Task.isCancelled else { return }
+        _ = await readFastSnapshot(for: accountScope)
     }
 
     static func removeLegacyFastSnapshots() {
@@ -1398,7 +1386,6 @@ final class SitesViewModel: ObservableObject {
         fastSnapshotWriteGeneration &+= 1
         let generation = fastSnapshotWriteGeneration
         fastSnapshotMemory.removeAll(keepingCapacity: false)
-        fastSnapshotSitesMemory.removeAll(keepingCapacity: false)
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: siteFastSnapshotKey)
         removeLegacyFastSnapshots()
@@ -1420,7 +1407,7 @@ final class SitesViewModel: ObservableObject {
                   let timestamp = object.double("cachedAt"), timestamp > 0,
                   Date().timeIntervalSince1970 - timestamp <= 180 * 24 * 60 * 60,
                   let rows = object["rows"] as? [[String: Any]], !rows.isEmpty else { return nil }
-            return FastSnapshot(rows: rows, cachedAt: Date(timeIntervalSince1970: timestamp))
+            return FastSnapshot(sites: rows.map(SiteItem.init), cachedAt: Date(timeIntervalSince1970: timestamp))
         }.value
         guard fastSnapshotWriteGeneration == generation, !Task.isCancelled else { return nil }
         if let current = fastSnapshotMemory[accountScope],
@@ -1432,21 +1419,16 @@ final class SitesViewModel: ObservableObject {
     }
 
     private static func writeFastSnapshot(
-        _ rows: [[String: Any]],
+        _ sites: [SiteItem],
         for accountScope: String?,
-        cachedAt: Date,
-        sites: [SiteItem]? = nil
+        cachedAt: Date
     ) {
-        guard !rows.isEmpty, let accountScope else { return }
+        guard !sites.isEmpty, let accountScope else { return }
         // Keep the in-process cache synchronous so a refresh never has to wait
         // for persistence before the current screen can render.
-        fastSnapshotMemory[accountScope] = FastSnapshot(
-            rows: rows,
-            cachedAt: cachedAt
-        )
-        if let sites { fastSnapshotSitesMemory[accountScope] = sites }
+        fastSnapshotMemory[accountScope] = FastSnapshot(sites: sites, cachedAt: cachedAt)
         let request = SiteFastSnapshotWriteRequest(
-            rows: rows,
+            sites: sites,
             accountScope: accountScope,
             cachedAt: cachedAt,
             generation: fastSnapshotWriteGeneration
@@ -1562,7 +1544,7 @@ final class SitesViewModel: ObservableObject {
         siteConfigs[site.siteKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
     }
 
-    nonisolated private static func siteFastSnapshotRow(_ site: SiteItem) -> [String: Any] {
+    nonisolated fileprivate static func siteFastSnapshotRow(_ site: SiteItem) -> [String: Any] {
         let statusDate = site.updatedAt.isEmpty ? isoDayKey() : site.updatedAt
         let status: [String: Any] = [
             "uploaded": site.uploaded,
@@ -2033,7 +2015,7 @@ struct SitesView: View {
     @State private var repeatingSite: SiteItem?
     @State private var isRunningGlobalAction = false
     @State private var isVisible = false
-    @State private var visibleSiteLimit = 12
+    @State private var isListScrolling = false
 
     init(
         showsAppUpdate: Bool,
@@ -2045,10 +2027,6 @@ struct SitesView: View {
         self.openAppUpdate = openAppUpdate
         self.openNotices = openNotices
         self.openSettings = openSettings
-    }
-
-    private var visibleSites: [SiteItem] {
-        Array(model.filtered.prefix(visibleSiteLimit))
     }
 
     var body: some View {
@@ -2108,7 +2086,11 @@ struct SitesView: View {
         .onAppear {
             isVisible = true
         }
-        .onDisappear { isVisible = false }
+        .onDisappear {
+            isVisible = false
+            isListScrolling = false
+        }
+        .onChange(of: selectedSection) { _, _ in isListScrolling = false }
         .recoverDataAfterBackground(onSuspend: {}) { duration in
             guard duration >= 30 else { return }
             await model.load(appState, background: true)
@@ -2124,9 +2106,6 @@ struct SitesView: View {
         .onReceive(NotificationCenter.default.publisher(for: .harvestLocalUIReset)) { _ in
             model.query = ""
             model.resetFilters()
-        }
-        .onChange(of: model.filtered.map(\.id)) { _, _ in
-            visibleSiteLimit = 12
         }
         .sheet(isPresented: $showAdd) { SiteEditorSheet(onSaved: { await model.load(appState, cached: false) }).environmentObject(appState) }
         .sheet(isPresented: $showFilters) { SiteFilterSheet(model: model) }
@@ -2202,7 +2181,18 @@ struct SitesView: View {
         }
     }
 
-    private var siteList: some View {
+    @ViewBuilder private var siteList: some View {
+        if #available(iOS 18.0, *) {
+            siteListContent.onScrollPhaseChange { _, phase in
+                let scrolling = phase.isScrolling
+                if isListScrolling != scrolling { isListScrolling = scrolling }
+            }
+        } else {
+            siteListContent
+        }
+    }
+
+    private var siteListContent: some View {
         List {
             if model.filtered.isEmpty {
                 emptySiteListContent
@@ -2210,7 +2200,7 @@ struct SitesView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
-            ForEach(visibleSites) { site in
+            ForEach(model.filtered) { site in
                 SiteRow(
                     site: site,
                     privacy: appState.privacyMode,
@@ -2237,21 +2227,9 @@ struct SitesView: View {
                     Button { Task { await model.operate(appState, site: site, path: APIPath.siteStatus) } } label: { Label("刷新", systemImage: "arrow.clockwise") }.tint(HarvestTheme.blue)
                     Button(role: .destructive) { deletingSite = site } label: { Label("删除", systemImage: "trash") }
                 }
-                .onAppear {
-                    guard site.id == visibleSites.last?.id else { return }
-                    loadMoreSites()
-                }
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
-            }
-            if visibleSiteLimit < model.filtered.count {
-                Color.clear
-                    .frame(height: 1)
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .onAppear { loadMoreSites() }
             }
         }
         .listStyle(.plain)
@@ -2264,7 +2242,7 @@ struct SitesView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .environment(
             \.harvestFlowEffectsPaused,
-            parentFlowEffectsPaused || model.isPullRefreshSettling
+            parentFlowEffectsPaused || model.isPullRefreshSettling || isListScrolling
         )
         .refreshable { await model.pullToRefresh(appState) }
     }
@@ -2289,11 +2267,6 @@ struct SitesView: View {
                 else { model.resetFilters() }
             }
         }
-    }
-
-    private func loadMoreSites() {
-        guard visibleSiteLimit < model.filtered.count else { return }
-        visibleSiteLimit = min(model.filtered.count, visibleSiteLimit + 12)
     }
 
     private func openBrowser(for site: SiteItem) {
@@ -4040,7 +4013,6 @@ private func siteReportedLevelID(_ site: SiteItem) -> Int? {
 
 struct SiteRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var isVisible = false
     let site: SiteItem
     let privacy: Bool
     let iconCandidates: [RemoteImageCandidate]
@@ -4103,14 +4075,17 @@ struct SiteRow: View {
             .accessibilityLabel("查看\(privacyMaskedText(site.name, enabled: privacy))详情")
         }
         .padding(11)
-        .harvestGlassSurface(cornerRadius: HarvestTheme.cardCornerRadius)
+        .background(HarvestDesignSystem.Palette.surface, in: rowShape)
+        .overlay { rowShape.strokeBorder(HarvestDesignSystem.Palette.separator, lineWidth: 0.75) }
         .padding(.horizontal, 16)
         .padding(.vertical, 1)
         .contentShape(RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous))
         .allowsHitTesting(!isRefreshing)
         .accessibilityElement(children: .contain)
-        .onAppear { isVisible = true }
-        .onDisappear { isVisible = false }
+    }
+
+    private var rowShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
     }
 
     private var warningStrip: some View {
@@ -4158,7 +4133,7 @@ struct SiteRow: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 9) {
-            siteLogo(size: 48, isVisible: isVisible)
+            siteLogo(size: 48)
                 .contentShape(Circle())
                 .highPriorityGesture(
                     LongPressGesture(minimumDuration: 0.45)
@@ -4326,14 +4301,8 @@ struct SiteRow: View {
     }
 
     private var activitySection: some View {
-        Group {
-            if isVisible {
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    activityContent(relativeTo: context.date)
-                }
-            } else {
-                activityContent(relativeTo: Date())
-            }
+        TimelineView(.everyMinute) { context in
+            activityContent(relativeTo: context.date)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 7)
@@ -4362,25 +4331,16 @@ struct SiteRow: View {
         }
     }
 
-    private func siteLogo(size: CGFloat, isVisible: Bool) -> some View {
-        return ZStack {
+    private func siteLogo(size: CGFloat) -> some View {
+        ZStack {
             Circle()
                 .fill(Color.white)
-            Group {
-                if isVisible {
-                    CachedAnimatedRemoteImageCandidates(
-                        candidates: iconCandidates,
-                        maximumPixelSize: size * UIScreen.main.scale
-                    ) {
-                        Image(systemName: site.enabled ? "globe.asia.australia.fill" : "globe.asia.australia")
-                            .font(.system(size: size * 0.38, weight: .semibold))
-                            .foregroundStyle(site.enabled ? HarvestTheme.blue : Color.secondary)
-                    }
-                } else {
-                    Image(systemName: site.enabled ? "globe.asia.australia.fill" : "globe.asia.australia")
-                        .font(.system(size: size * 0.38, weight: .semibold))
-                        .foregroundStyle(site.enabled ? HarvestTheme.blue : Color.secondary)
-                }
+            CachedAnimatedRemoteImageCandidates(
+                candidates: iconCandidates, maximumPixelSize: size * UIScreen.main.scale
+            ) {
+                Image(systemName: site.enabled ? "globe.asia.australia.fill" : "globe.asia.australia")
+                    .font(.system(size: size * 0.38, weight: .semibold))
+                    .foregroundStyle(site.enabled ? HarvestTheme.blue : Color.secondary)
             }
             .frame(width: size, height: size)
             .clipShape(Circle())

@@ -534,6 +534,7 @@ private final class RemoteAnimatedImage: NSObject, @unchecked Sendable {
         frameDurations.reserveCapacity(min(frameCount, maximumFrameCount))
 
         for index in stride(from: 0, to: frameCount, by: frameStep) {
+            guard !Task.isCancelled else { return nil }
             guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, index, thumbnailOptions as CFDictionary) else {
                 continue
             }
@@ -595,25 +596,41 @@ private final class RemoteAnimatedImageCache: @unchecked Sendable {
     func removeAll() { cache.removeAllObjects() }
 }
 
+private actor RemoteAnimatedImageDecoder {
+    static let shared = RemoteAnimatedImageDecoder()
+
+    func decode(_ data: Data, cacheKey: String, maximumPixelSize: CGFloat) -> RemoteAnimatedImage? {
+        guard !Task.isCancelled else { return nil }
+        if let cached = RemoteAnimatedImageCache.shared.image(for: cacheKey) { return cached }
+        guard let image = RemoteAnimatedImage(data: data, cacheKey: cacheKey, maximumPixelSize: maximumPixelSize),
+              !Task.isCancelled else { return nil }
+        RemoteAnimatedImageCache.shared.insert(image, for: cacheKey)
+        return image
+    }
+}
+
 private final class AnimatedRemoteUIImageView: UIImageView {
     private var displayedCacheKey = ""
     private var displayedAnimatedImage: RemoteAnimatedImage?
+    private var allowsAnimation = true
 
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
     }
 
-    func display(_ animatedImage: RemoteAnimatedImage) {
-        if displayedCacheKey == animatedImage.cacheKey {
+    func display(_ animatedImage: RemoteAnimatedImage, allowsAnimation: Bool) {
+        self.allowsAnimation = allowsAnimation
+        if displayedCacheKey != animatedImage.cacheKey {
+            displayedCacheKey = animatedImage.cacheKey
             displayedAnimatedImage = animatedImage
-            startRemoteAnimationIfNeeded()
-            return
+            stopRemoteAnimation()
+            image = animatedImage.frames.first
         }
-        displayedCacheKey = animatedImage.cacheKey
-        displayedAnimatedImage = animatedImage
-        stopRemoteAnimation()
-        image = animatedImage.frames.first
-        startRemoteAnimationIfNeeded()
+        if allowsAnimation {
+            startRemoteAnimationIfNeeded()
+        } else if layer.animation(forKey: "harvest.site-logo.animation") != nil {
+            stopRemoteAnimation()
+        }
     }
 
     override func didMoveToWindow() {
@@ -630,7 +647,7 @@ private final class AnimatedRemoteUIImageView: UIImageView {
     }
 
     private func startRemoteAnimationIfNeeded() {
-        guard window != nil,
+        guard allowsAnimation, window != nil,
               layer.animation(forKey: "harvest.site-logo.animation") == nil,
               let animatedImage = displayedAnimatedImage,
               animatedImage.frames.count > 1 else {
@@ -651,6 +668,7 @@ private final class AnimatedRemoteUIImageView: UIImageView {
 
 private struct AnimatedRemoteImageView: UIViewRepresentable {
     let image: RemoteAnimatedImage
+    let allowsAnimation: Bool
 
     func makeUIView(context: Context) -> AnimatedRemoteUIImageView {
         let imageView = AnimatedRemoteUIImageView()
@@ -666,10 +684,7 @@ private struct AnimatedRemoteImageView: UIViewRepresentable {
     }
 
     func updateUIView(_ imageView: AnimatedRemoteUIImageView, context: Context) {
-        imageView.contentMode = .scaleAspectFit
-        imageView.layer.contentsGravity = .resizeAspect
-        imageView.clipsToBounds = true
-        imageView.display(image)
+        imageView.display(image, allowsAnimation: allowsAnimation)
     }
 
     func sizeThatFits(
@@ -1218,14 +1233,14 @@ private func animatedRemoteImageCacheKey(
     for candidate: RemoteImageCandidate,
     maximumPixelSize: CGFloat
 ) -> String? {
-    guard let normalizedURL = URL(string: normalizedRemoteImageURL(candidate.url.absoluteString)) else {
-        return nil
-    }
     let baseKey: String
     if let persistentCacheID = candidate.persistentCacheID,
        persistentCacheID.hasPrefix("site-icon|") {
         baseKey = persistentCacheID
     } else {
+        guard let normalizedURL = URL(string: normalizedRemoteImageURL(candidate.url.absoluteString)) else {
+            return nil
+        }
         let effectiveHeaders = remoteImageHeaders(for: normalizedURL, additional: candidate.headers)
         let variant = candidate.prefersLinkedMediaPoster ? "linked-media-poster" : ""
         baseKey = remoteImageCacheKey(url: normalizedURL, headers: effectiveHeaders, variant: variant)
@@ -1331,9 +1346,12 @@ struct CachedRemoteImageCandidates<Content: View, Placeholder: View>: View {
 }
 
 struct CachedAnimatedRemoteImageCandidates<Placeholder: View>: View {
+    @Environment(\.harvestFlowEffectsPaused) private var animationsPaused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let candidates: [RemoteImageCandidate]
     let maximumPixelSize: CGFloat
     private let placeholder: () -> Placeholder
+    private let candidateKey: String
     @State private var candidateIndex = 0
     @State private var loadedImage: RemoteAnimatedImage?
 
@@ -1345,13 +1363,14 @@ struct CachedAnimatedRemoteImageCandidates<Placeholder: View>: View {
         self.candidates = candidates
         self.maximumPixelSize = maximumPixelSize
         self.placeholder = placeholder
-        let cached = candidates.enumerated().compactMap { index, candidate -> (Int, RemoteAnimatedImage)? in
+        candidateKey = candidates.map(\.id).joined(separator: "|")
+        let cached = candidates.enumerated().lazy.compactMap { index, candidate -> (Int, RemoteAnimatedImage)? in
             guard let key = animatedRemoteImageCacheKey(
                 for: candidate,
                 maximumPixelSize: maximumPixelSize
             ), let image = RemoteAnimatedImageCache.shared.image(for: key) else { return nil }
             return (index, image)
-        }.first
+        }.first(where: { _ in true })
         _candidateIndex = State(initialValue: cached?.0 ?? 0)
         _loadedImage = State(initialValue: cached?.1)
     }
@@ -1359,7 +1378,11 @@ struct CachedAnimatedRemoteImageCandidates<Placeholder: View>: View {
     var body: some View {
         Group {
             if let loadedImage {
-                AnimatedRemoteImageView(image: loadedImage)
+                if loadedImage.frames.count > 1 {
+                    AnimatedRemoteImageView(image: loadedImage, allowsAnimation: !animationsPaused && !reduceMotion)
+                } else if let preview = loadedImage.frames.first {
+                    Image(uiImage: preview).resizable().scaledToFit()
+                }
             } else {
                 placeholder()
             }
@@ -1369,8 +1392,6 @@ struct CachedAnimatedRemoteImageCandidates<Placeholder: View>: View {
             candidateIndex = 0
         }
     }
-
-    private var candidateKey: String { candidates.map(\.id).joined(separator: "|") }
 
     private var requestKey: String {
         guard candidateIndex < candidates.count else { return "\(candidateKey)|exhausted" }
@@ -1384,6 +1405,7 @@ struct CachedAnimatedRemoteImageCandidates<Placeholder: View>: View {
             return
         }
 
+        guard !Task.isCancelled, candidateIndex < candidates.count else { return }
         let candidate = candidates[candidateIndex]
         guard let normalizedURL = URL(string: normalizedRemoteImageURL(candidate.url.absoluteString)) else {
             advanceCandidate()
@@ -1411,18 +1433,17 @@ struct CachedAnimatedRemoteImageCandidates<Placeholder: View>: View {
                 linkedMediaAPI: candidate.linkedMediaAPI
             )
             guard !Task.isCancelled else { return }
-            let pixelSize = maximumPixelSize
-            let decoded = await Task.detached(priority: .utility) {
-                RemoteAnimatedImage(data: data, cacheKey: decodedCacheKey, maximumPixelSize: pixelSize)
-            }.value
-            guard !Task.isCancelled, let decoded else {
+            let decoded = await RemoteAnimatedImageDecoder.shared.decode(
+                data, cacheKey: decodedCacheKey, maximumPixelSize: maximumPixelSize
+            )
+            guard !Task.isCancelled else { return }
+            guard let decoded else {
                 if let persistentCacheID = candidate.persistentCacheID {
                     await RemoteImageDataCache.shared.removePersistentData(for: persistentCacheID)
                 }
-                if !Task.isCancelled { advanceCandidate() }
+                advanceCandidate()
                 return
             }
-            RemoteAnimatedImageCache.shared.insert(decoded, for: decodedCacheKey)
             loadedImage = decoded
         } catch {
             guard !Task.isCancelled else { return }
@@ -1454,16 +1475,14 @@ struct CachedAnimatedRemoteImageCandidates<Placeholder: View>: View {
                 requestURL: normalizedURL,
                 headers: effectiveHeaders
             ) else { continue }
-            let pixelSize = maximumPixelSize
-            let decoded = await Task.detached(priority: .utility) {
-                RemoteAnimatedImage(data: data, cacheKey: decodedCacheKey, maximumPixelSize: pixelSize)
-            }.value
+            let decoded = await RemoteAnimatedImageDecoder.shared.decode(
+                data, cacheKey: decodedCacheKey, maximumPixelSize: maximumPixelSize
+            )
             guard !Task.isCancelled else { return false }
             guard let decoded else {
                 await RemoteImageDataCache.shared.removePersistentData(for: persistentCacheID)
                 continue
             }
-            RemoteAnimatedImageCache.shared.insert(decoded, for: decodedCacheKey)
             candidateIndex = index
             loadedImage = decoded
             return true

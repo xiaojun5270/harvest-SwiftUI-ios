@@ -19,6 +19,14 @@ The confirmed gaps found in the latest comparison have been implemented below.
 An authoritative 1:1 result still requires an Xcode 26 build, API integration
 pass, and device testing against a reachable Harvest server.
 
+## 2026-12-06 下载器同步
+
+- 对比 Flutter `f969ef40` 到 `b4685658` 的 11 个提交。
+- 在原生种子详情接入 qBittorrent 单条 Tracker 修改与 Transmission 列表修改，补齐种子列表加载失败重试和详情刷新保留数据。
+- 按条目合并实时种子数据，预计算排序键，合并高频速度帧，复用列表已有的下载器匹配逻辑、稳定标识和搜索防抖。
+- 种子刷新区域增加当前下载器速度历史，列表保留已有的进度百分比。桌面侧栏、并排详情面板和鼠标提示对应桌面布局。
+- App 和两个 Safari 扩展统一为 `2026.1206.01+305`。
+
 ## 2026-12-06 原生同步
 
 - 对比 Flutter `c90ac389` → `f969ef40` 的 5 个提交。
