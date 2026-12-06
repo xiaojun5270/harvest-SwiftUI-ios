@@ -810,6 +810,8 @@ enum APIPath {
     static let tmdbAiringTodayTV = "/api/tmdb/airing_today/tvs"
     static let tmdbOnTheAirTV = "/api/tmdb/on_the_air/tvs"
     static let tmdbTopTV = "/api/tmdb/top_rated/tvs"
+    static let tmdbLatestMovies = "/api/tmdb/latest/movies"
+    static let tmdbLatestTV = "/api/tmdb/latest/tv"
     static let doubanSearch = "/api/option/douban/search"
     static let doubanHot = "/api/option/douban/hot"
     static let doubanNowPlaying = "/api/option/douban/now_playing"

@@ -1664,7 +1664,7 @@ private func mediaRows(_ value: Any, depth: Int = 0) -> [[String: Any]] {
     }
     guard let dictionary = value as? [String: Any] else { return [] }
     for key in [
-        "data", "results", "items", "list", "rows", "records", "subjects",
+        "data", "result", "results", "items", "list", "rows", "records", "subjects",
         "movies", "tv", "tv_shows", "targets", "hot", "entries"
     ] {
         if let nested = dictionary[key] {
@@ -5885,10 +5885,12 @@ private struct ResourcePushTagPicker: View {
 }
 
 private struct MediaCollection: Identifiable, @unchecked Sendable {
-    let cacheKey: String
-    let title: String
-    let source: String
+    let definition: MediaCatalogDefinition
     let items: [MediaItem]
+    let nextPosition: Int?
+    var cacheKey: String { definition.cacheKey }
+    var title: String { definition.title }
+    var source: String { definition.source }
     var id: String { cacheKey }
 }
 
@@ -5899,12 +5901,69 @@ private enum NewsMediaSource: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-private struct MediaCatalogDefinition: @unchecked Sendable {
+private struct MediaCatalogDefinition: Identifiable, @unchecked Sendable {
+    enum Pagination {
+        case none
+        case page
+        case offset(start: String, limit: String, size: Int)
+    }
+
     let title: String
     let path: String
     let source: String
     let mediaType: String
     var query: [String: Any] = [:]
+    var pagination: Pagination = .none
+
+    var id: String { cacheKey }
+    var firstPosition: Int {
+        if case .page = pagination { return 1 }
+        return 0
+    }
+
+    func query(at position: Int) -> [String: Any] {
+        var parameters = query
+        switch pagination {
+        case .none: break
+        case .page: parameters["page"] = position
+        case let .offset(start, limit, size):
+            parameters[start] = position
+            parameters[limit] = size
+        }
+        return parameters
+    }
+
+    func collection(from raw: Any, at position: Int) -> MediaCollection {
+        let rows = mediaRows(raw)
+        var seen = Set<String>()
+        let items = rows.compactMap { row -> MediaItem? in
+            let content = row.dict("target") ?? row
+            guard content.string("title", "name", "original_title") != nil
+                || row.string("title", "name", "original_title") != nil else { return nil }
+            let item = MediaItem(row, source: source, mediaType: mediaType)
+            return seen.insert(item.id).inserted ? item : nil
+        }
+        let next: Int?
+        switch pagination {
+        case .none:
+            next = nil
+        case .page:
+            let hasMore = totalPages(in: raw).map { position < $0 } ?? (items.count > 1 && position < 500)
+            next = !items.isEmpty && hasMore ? position + 1 : nil
+        case .offset:
+            next = items.isEmpty ? nil : position + rows.count
+        }
+        return MediaCollection(definition: self, items: items, nextPosition: next)
+    }
+
+    private func totalPages(in raw: Any, depth: Int = 0) -> Int? {
+        guard depth < 5, let payload = raw as? [String: Any] else { return nil }
+        if let total = payload.int("total_pages", "totalPages") { return total }
+        for key in ["data", "result", "results", "pagination"] {
+            if let nested = payload[key], let total = totalPages(in: nested, depth: depth + 1) { return total }
+        }
+        return nil
+    }
 
     var cacheKey: String {
         let queryValue = query.keys.sorted().map { key in
@@ -5930,8 +5989,11 @@ private struct MediaCatalogCacheResult: @unchecked Sendable {
 struct NewsView: View {
     @EnvironmentObject private var appState: AppState
     @State private var collections: [MediaCollection] = []
-    @State private var doubanTags = ["热门"]
-    @State private var selectedDoubanTag = "热门"
+    @State private var doubanMovieTags = ["热门"]
+    @State private var doubanTVTags = ["热门"]
+    @State private var selectedDoubanMovieTag = "热门"
+    @State private var selectedDoubanTVTag = "热门"
+    @State private var failedCollectionKeys: Set<String> = []
     @State private var isLoading = true
     @State private var usingCachedData = false
     @State private var cachedAt: Date?
@@ -5968,56 +6030,56 @@ struct NewsView: View {
 
     var body: some View {
         ScrollView {
-            if isLoading { LoadingState() }
-            else {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    if enabledSources.count > 1 {
-                        HStack {
-                            Picker("影视来源", selection: $selectedSource) {
-                                ForEach(enabledSources) { source in
-                                    Text(source.rawValue).tag(source)
-                                }
+            LazyVStack(alignment: .leading, spacing: 20) {
+                if enabledSources.count > 1 {
+                    HStack {
+                        Picker("影视来源", selection: $selectedSource) {
+                            ForEach(enabledSources) { source in
+                                Text(source.rawValue).tag(source)
                             }
-                            .pickerStyle(.segmented)
-                            .frame(width: 148)
-                            Spacer(minLength: 0)
                         }
+                        .pickerStyle(.segmented)
+                        .frame(width: 148)
+                        Spacer(minLength: 0)
                     }
-                    if !appState.mediaTMDBEnabled && !appState.mediaDoubanEnabled {
-                        EmptyState(
-                            icon: "film.stack",
-                            title: "影视资讯未显示",
-                            actionTitle: "搜索影视"
-                        ) {
-                            appState.presentSearch()
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 240)
-                    }
-                    ForEach(visibleCollections) { collection in
-                        MediaCarousel(
-                            title: collection.title,
-                            items: collection.items,
-                            onSelect: { selectedMedia = $0 },
-                            onShowAll: { selectedCollection = collection }
-                        )
-                    }
-                    Button { showNotices = true } label: {
-                        NewsLinkRow(title: "消息动态", subtitle: "查看站点公告、任务结果和系统提醒", icon: "antenna.radiowaves.left.and.right", color: HarvestTheme.green)
-                    }
-                    .buttonStyle(.plain)
                 }
-                .padding(16)
+                if isLoading {
+                    LoadingState()
+                } else if let activeSource {
+                    catalogSections(for: activeSource)
+                } else {
+                    EmptyState(
+                        icon: "film.stack",
+                        title: "影视资讯未显示",
+                        actionTitle: "搜索影视"
+                    ) {
+                        appState.presentSearch()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 240)
+                }
+                Button { showNotices = true } label: {
+                    NewsLinkRow(title: "消息动态", subtitle: "查看站点公告、任务结果和系统提醒", icon: "antenna.radiowaves.left.and.right", color: HarvestTheme.green)
+                }
+                .buttonStyle(.plain)
             }
+            .padding(16)
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .refreshable { await load(forceRefresh: true) }
         .navigationTitle("资讯").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if activeSource == .douban && doubanTags.count > 1 {
+            if activeSource == .douban && (doubanMovieTags.count > 1 || doubanTVTags.count > 1) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Picker("豆瓣标签", selection: $selectedDoubanTag) {
-                            ForEach(doubanTags, id: \.self) { Text($0).tag($0) }
+                        if doubanMovieTags.count > 1 {
+                            Picker("电影标签", selection: $selectedDoubanMovieTag) {
+                                ForEach(doubanMovieTags, id: \.self) { Text($0).tag($0) }
+                            }
+                        }
+                        if doubanTVTags.count > 1 {
+                            Picker("剧集标签", selection: $selectedDoubanTVTag) {
+                                ForEach(doubanTVTags, id: \.self) { Text($0).tag($0) }
+                            }
                         }
                     } label: {
                         Image(systemName: "tag")
@@ -6040,7 +6102,8 @@ struct NewsView: View {
             isLoading = visibleCollections.isEmpty
             Task { await load() }
         }
-        .onChange(of: selectedDoubanTag) { _, _ in Task { await load() } }
+        .onChange(of: selectedDoubanMovieTag) { _, _ in Task { await load() } }
+        .onChange(of: selectedDoubanTVTag) { _, _ in Task { await load() } }
         .onChange(of: appState.mediaTMDBEnabled) { _, _ in
             let previousSource = selectedSource
             selectOnlyEnabledSource()
@@ -6054,6 +6117,25 @@ struct NewsView: View {
         .sheet(item: $selectedMedia) { item in MediaDetailSheet(item: item).environmentObject(appState) }
         .sheet(item: $selectedCollection) { collection in MediaCollectionSheet(collection: collection).environmentObject(appState) }
         .sheet(isPresented: $showNotices) { NoticeView().environmentObject(appState).presentationDetents([.large]) }
+    }
+
+    private func catalogSections(for source: NewsMediaSource) -> some View {
+        let current = visibleCollections
+        return ForEach(catalogDefinitions(for: source)) { definition in
+            let collection = current.first { $0.cacheKey == definition.cacheKey }
+            MediaCarousel(
+                title: definition.title,
+                items: collection?.items ?? [],
+                emptyMessage: catalogEmptyMessage(for: definition),
+                onSelect: { selectedMedia = $0 },
+                onShowAll: { selectedCollection = collection }
+            )
+        }
+    }
+
+    private func catalogEmptyMessage(for definition: MediaCatalogDefinition) -> String {
+        if failedCollectionKeys.contains(definition.cacheKey) { return "加载失败，下拉可刷新" }
+        return loadingSignature == nil ? "暂无内容" : "正在加载…"
     }
 
     private func load(forceRefresh: Bool = false, showsError: Bool = true) async {
@@ -6082,6 +6164,7 @@ struct NewsView: View {
         usingCachedData = cachedCatalogSignatures.contains(signature)
         cachedAt = catalogCacheDates[signature]
         let definitionKeys = Set(definitions.map(\.cacheKey))
+        failedCollectionKeys.subtract(definitionKeys)
         var previous = Dictionary(
             collections
                 .filter { definitionKeys.contains($0.cacheKey) }
@@ -6169,13 +6252,16 @@ struct NewsView: View {
                     group.cancelAll()
                     return
                 }
-                if let collection = result.collection, !collection.items.isEmpty {
-                    loadedByKey[result.cacheKey] = collection
-                    if let payload = result.payload {
-                        payloadsToCache.append((result.cacheKey, payload))
+                if let collection = result.collection {
+                    if !collection.items.isEmpty {
+                        loadedByKey[result.cacheKey] = collection
+                        if let payload = result.payload {
+                            payloadsToCache.append((result.cacheKey, payload))
+                        }
                     }
                 } else if result.errorMessage != nil {
                     failedKeys.insert(result.cacheKey)
+                    failedCollectionKeys.insert(result.cacheKey)
                 }
                 replaceCollections(for: source, with: definitions.compactMap { loadedByKey[$0.cacheKey] })
                 if !definitions.compactMap({ loadedByKey[$0.cacheKey] }).isEmpty { isLoading = false }
@@ -6189,6 +6275,7 @@ struct NewsView: View {
         guard loadGeneration == generation, !Task.isCancelled else { return }
         for entry in payloadsToCache {
             await appState.writeSessionCacheData(entry.payload, name: entry.name)
+            guard loadGeneration == generation, !Task.isCancelled else { return }
         }
         let finalCollections = definitions.compactMap { loadedByKey[$0.cacheKey] }
         replaceCollections(for: source, with: finalCollections)
@@ -6220,24 +6307,29 @@ struct NewsView: View {
         switch source {
         case .tmdb:
             return [
-                MediaCatalogDefinition(title: "正在上映", path: APIPath.tmdbPlayingMovies, source: "TMDB", mediaType: "movie"),
-                MediaCatalogDefinition(title: "即将上映", path: APIPath.tmdbUpcomingMovies, source: "TMDB", mediaType: "movie"),
-                MediaCatalogDefinition(title: "TMDB 热门电影", path: APIPath.tmdbPopularMovies, source: "TMDB", mediaType: "movie"),
-                MediaCatalogDefinition(title: "TMDB 高分电影", path: APIPath.tmdbTopMovies, source: "TMDB", mediaType: "movie"),
-                MediaCatalogDefinition(title: "今日播出", path: APIPath.tmdbAiringTodayTV, source: "TMDB", mediaType: "tv"),
-                MediaCatalogDefinition(title: "正在播出", path: APIPath.tmdbOnTheAirTV, source: "TMDB", mediaType: "tv"),
-                MediaCatalogDefinition(title: "TMDB 热门剧集", path: APIPath.tmdbPopularTV, source: "TMDB", mediaType: "tv"),
-                MediaCatalogDefinition(title: "TMDB 高分剧集", path: APIPath.tmdbTopTV, source: "TMDB", mediaType: "tv")
+                MediaCatalogDefinition(title: "正在上映", path: APIPath.tmdbPlayingMovies, source: "TMDB", mediaType: "movie", pagination: .page),
+                MediaCatalogDefinition(title: "TMDB 热门电影", path: APIPath.tmdbPopularMovies, source: "TMDB", mediaType: "movie", pagination: .page),
+                MediaCatalogDefinition(title: "即将上映", path: APIPath.tmdbUpcomingMovies, source: "TMDB", mediaType: "movie", pagination: .page),
+                MediaCatalogDefinition(title: "TMDB 高分电影", path: APIPath.tmdbTopMovies, source: "TMDB", mediaType: "movie", pagination: .page),
+                MediaCatalogDefinition(title: "今日播出", path: APIPath.tmdbAiringTodayTV, source: "TMDB", mediaType: "tv", pagination: .page),
+                MediaCatalogDefinition(title: "正在播出", path: APIPath.tmdbOnTheAirTV, source: "TMDB", mediaType: "tv", pagination: .page),
+                MediaCatalogDefinition(title: "TMDB 热门剧集", path: APIPath.tmdbPopularTV, source: "TMDB", mediaType: "tv", pagination: .page),
+                MediaCatalogDefinition(title: "TMDB 高分剧集", path: APIPath.tmdbTopTV, source: "TMDB", mediaType: "tv", pagination: .page),
+                MediaCatalogDefinition(title: "TMDB 最新电影", path: APIPath.tmdbLatestMovies, source: "TMDB", mediaType: "movie", pagination: .page),
+                MediaCatalogDefinition(title: "TMDB 最新剧集", path: APIPath.tmdbLatestTV, source: "TMDB", mediaType: "tv", pagination: .page)
             ]
         case .douban:
-            let tag = selectedDoubanTag
+            let movieTag = selectedDoubanMovieTag
+            let tvTag = selectedDoubanTVTag
+            let hotPagination: MediaCatalogDefinition.Pagination = .offset(start: "page_start", limit: "page_limit", size: 20)
+            let rankPagination: MediaCatalogDefinition.Pagination = .offset(start: "start", limit: "limit", size: 100)
             return [
                 MediaCatalogDefinition(title: "豆瓣正在热映", path: APIPath.doubanNowPlaying, source: "豆瓣", mediaType: "movie"),
-                MediaCatalogDefinition(title: "豆瓣热门电影 · \(tag)", path: APIPath.doubanHot, source: "豆瓣", mediaType: "movie", query: ["category": "movie", "tag": tag, "page_start": 0, "page_limit": 20]),
-                MediaCatalogDefinition(title: "豆瓣热门剧集 · \(tag)", path: APIPath.doubanHot, source: "豆瓣", mediaType: "tv", query: ["category": "tv", "tag": tag, "page_start": 0, "page_limit": 20]),
+                MediaCatalogDefinition(title: "豆瓣热门电影 · \(movieTag)", path: APIPath.doubanHot, source: "豆瓣", mediaType: "movie", query: ["category": "movie", "tag": movieTag, "page_start": 0, "page_limit": 20], pagination: hotPagination),
+                MediaCatalogDefinition(title: "豆瓣热门剧集 · \(tvTag)", path: APIPath.doubanHot, source: "豆瓣", mediaType: "tv", query: ["category": "tv", "tag": tvTag, "page_start": 0, "page_limit": 20], pagination: hotPagination),
                 MediaCatalogDefinition(title: "豆瓣 Top250", path: APIPath.doubanTop250, source: "豆瓣", mediaType: "movie"),
-                MediaCatalogDefinition(title: "豆瓣电影榜", path: APIPath.doubanRank, source: "豆瓣", mediaType: "movie", query: ["type_id": 1, "start": 0, "limit": 100]),
-                MediaCatalogDefinition(title: "豆瓣剧集榜", path: APIPath.doubanRank, source: "豆瓣", mediaType: "tv", query: ["type_id": 2, "start": 0, "limit": 100])
+                MediaCatalogDefinition(title: "豆瓣电影榜", path: APIPath.doubanRank, source: "豆瓣", mediaType: "movie", query: ["type_id": 1, "start": 0, "limit": 100], pagination: rankPagination),
+                MediaCatalogDefinition(title: "豆瓣剧集榜", path: APIPath.doubanRank, source: "豆瓣", mediaType: "tv", query: ["type_id": 2, "start": 0, "limit": 100], pagination: rankPagination)
             ]
         }
     }
@@ -6276,23 +6368,11 @@ struct NewsView: View {
             let timeout: TimeInterval = isDoubanSource(definition.source) ? 15 : 12
             let raw = try await appState.api(
                 definition.path,
-                query: definition.query,
+                query: definition.query(at: definition.firstPosition),
                 timeoutInterval: timeout
             )
-            let rows = mediaRows(raw)
-            if rows.isEmpty {
-                await AppLogStore.shared.append(.warning, "\(definition.source) \(definition.title) 返回空数据")
-                return MediaCatalogNetworkResult(
-                    cacheKey: definition.cacheKey,
-                    collection: nil,
-                    payload: nil,
-                    errorMessage: "返回空数据"
-                )
-            }
-            await AppLogStore.shared.append(.info, "\(definition.source) \(definition.title) 解析到 \(rows.count) 条数据")
-            let items = rows.map {
-                MediaItem($0, source: definition.source, mediaType: definition.mediaType)
-            }
+            let collection = definition.collection(from: raw, at: definition.firstPosition)
+            await AppLogStore.shared.append(.info, "\(definition.source) \(definition.title) 解析到 \(collection.items.count) 条数据")
             let payload: Data?
             if JSONSerialization.isValidJSONObject(raw) {
                 payload = try? JSONSerialization.data(withJSONObject: raw)
@@ -6301,12 +6381,7 @@ struct NewsView: View {
             }
             return MediaCatalogNetworkResult(
                 cacheKey: definition.cacheKey,
-                collection: MediaCollection(
-                    cacheKey: definition.cacheKey,
-                    title: definition.title,
-                    source: definition.source,
-                    items: items
-                ),
+                collection: collection,
                 payload: payload,
                 errorMessage: nil
             )
@@ -6336,16 +6411,8 @@ struct NewsView: View {
         guard let raw = try? JSONSerialization.jsonObject(with: payload, options: [.fragmentsAllowed]) else {
             return nil
         }
-        let items = mediaRows(raw).map {
-            MediaItem($0, source: definition.source, mediaType: definition.mediaType)
-        }
-        guard !items.isEmpty else { return nil }
-        return MediaCollection(
-            cacheKey: definition.cacheKey,
-            title: definition.title,
-            source: definition.source,
-            items: items
-        )
+        let collection = definition.collection(from: raw, at: definition.firstPosition)
+        return collection.items.isEmpty ? nil : collection
     }
 
     private func replaceCollections(
@@ -6364,25 +6431,33 @@ struct NewsView: View {
 
     private func loadDoubanTagsIfNeeded() async {
         guard appState.mediaDoubanEnabled else { return }
-        let cacheKey = "news.douban.tags|movie"
-        if doubanTags.count == 1,
-           let cached = await appState.readSessionCacheData(cacheKey),
+        let session = appState.sessionGeneration
+        async let movieTags = loadDoubanTags(category: "movie", current: doubanMovieTags)
+        async let tvTags = loadDoubanTags(category: "tv", current: doubanTVTags)
+        let (movies, tv) = await (movieTags, tvTags)
+        guard !Task.isCancelled, appState.sessionGeneration == session else { return }
+        doubanMovieTags = movies
+        doubanTVTags = tv
+    }
+
+    private func loadDoubanTags(category: String, current: [String]) async -> [String] {
+        if current.count > 1 { return current }
+        let cacheKey = "news.douban.tags|\(category)"
+        var tags = current
+        if let cached = await appState.readSessionCacheData(cacheKey),
            let raw = try? JSONSerialization.jsonObject(with: cached.payload, options: [.fragmentsAllowed]) {
-            let values = normalizedDoubanTags(jsonStrings(raw))
-            if values.count > 1 { doubanTags = values }
-            if Date().timeIntervalSince(cached.cachedAt) < 24 * 60 * 60 { return }
-        } else if doubanTags.count > 1 {
-            return
+            tags = normalizedDoubanTags(raw)
+            if Date().timeIntervalSince(cached.cachedAt) < 24 * 60 * 60 { return tags }
         }
 
         do {
             let raw = try await appState.api(
                 APIPath.doubanTags,
-                query: ["category": "movie"],
+                query: ["category": category],
                 timeoutInterval: 10
             )
-            let values = normalizedDoubanTags(jsonStrings(raw))
-            if values.count > 1 { doubanTags = values }
+            let values = normalizedDoubanTags(raw)
+            if values.count > 1 { tags = values }
             if JSONSerialization.isValidJSONObject(raw),
                let payload = try? JSONSerialization.data(withJSONObject: raw) {
                 await appState.writeSessionCacheData(payload, name: cacheKey)
@@ -6392,9 +6467,12 @@ struct NewsView: View {
                 await AppLogStore.shared.append(.warning, "豆瓣标签接口不可用：\(error.localizedDescription)")
             }
         }
+        return tags
     }
 
-    private func normalizedDoubanTags(_ values: [String]) -> [String] {
+    private func normalizedDoubanTags(_ raw: Any) -> [String] {
+        let payload = jsonPayloadDictionary(raw)
+        let values = jsonStrings(payload?["tags"] ?? jsonDictionary(raw)?["tags"] ?? raw)
         var seen: Set<String> = ["热门"]
         var normalized = ["热门"]
         for value in values {
@@ -6408,13 +6486,14 @@ struct NewsView: View {
 struct MediaCarousel: View {
     let title: String
     let items: [MediaItem]
+    let emptyMessage: String
     let onSelect: (MediaItem) -> Void
     let onShowAll: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionHeader(title: title, actionTitle: items.isEmpty ? nil : "查看全部", action: onShowAll)
             if items.isEmpty {
-                Text("暂无内容").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 80)
+                Text(emptyMessage).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 62)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 11) {
@@ -6484,17 +6563,69 @@ private struct MediaCollectionSheet: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
     let collection: MediaCollection
+    @State private var items: [MediaItem]
+    @State private var nextPosition: Int?
+    @State private var isLoadingPage = false
+    @State private var pageError: String?
     @State private var selectedMedia: MediaItem?
+
+    init(collection: MediaCollection) {
+        self.collection = collection
+        _items = State(initialValue: collection.items)
+        _nextPosition = State(initialValue: collection.nextPosition)
+    }
 
     var body: some View {
         NavigationStack {
-            List(collection.items) { item in
-                Button { selectedMedia = item } label: { MediaRow(item: item) }.buttonStyle(.plain)
+            List {
+                ForEach(items) { item in
+                    Button { selectedMedia = item } label: { MediaRow(item: item) }.buttonStyle(.plain)
+                }
+                if isLoadingPage {
+                    ProgressView("正在加载更多")
+                        .frame(maxWidth: .infinity)
+                } else if nextPosition != nil {
+                    VStack(spacing: 8) {
+                        if let pageError {
+                            Text(pageError).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button(pageError == nil ? "加载更多" : "重试") {
+                            Task { await loadNextPage() }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
             }
             .listStyle(.plain)
             .navigationTitle(collection.title).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .sheet(item: $selectedMedia) { item in MediaDetailSheet(item: item).environmentObject(appState) }
+        }
+    }
+
+    private func loadNextPage() async {
+        guard let position = nextPosition, !isLoadingPage else { return }
+        let session = appState.sessionGeneration
+        let definition = collection.definition
+        pageError = nil
+        isLoadingPage = true
+        defer { isLoadingPage = false }
+
+        do {
+            let raw = try await appState.api(
+                definition.path,
+                query: definition.query(at: position),
+                timeoutInterval: isDoubanSource(definition.source) ? 15 : 12
+            )
+            guard !Task.isCancelled, appState.sessionGeneration == session else { return }
+            let page = definition.collection(from: raw, at: position)
+            var seen = Set(items.map(\.id))
+            let additions = page.items.filter { seen.insert($0.id).inserted }
+            items.append(contentsOf: additions)
+            nextPosition = additions.isEmpty ? nil : page.nextPosition
+        } catch {
+            guard !Task.isCancelled, !isRequestCancellation(error), appState.sessionGeneration == session else { return }
+            pageError = "加载失败，已保留现有内容"
         }
     }
 }

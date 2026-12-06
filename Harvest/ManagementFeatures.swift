@@ -13,6 +13,7 @@ struct NoticeItem: Identifiable, Hashable {
     var preview: String
     var category: String
     var createdAt: String
+    let date: Date?
     var url: String
     var read: Bool
     var id: String {
@@ -23,14 +24,79 @@ struct NoticeItem: Identifiable, Hashable {
 
     init(_ json: [String: Any]) {
         serverID = json.int("id") ?? 0
-        title = json.string("title", "subject", "name") ?? "系统消息"
+        let resolvedTitle = json.string("title", "subject", "name") ?? "系统消息"
+        title = resolvedTitle
         let resolvedContent = json.string("content", "message", "text", "body") ?? ""
         content = resolvedContent
-        preview = noticePreviewText(resolvedContent)
+        preview = noticePreviewText(resolvedContent, title: resolvedTitle)
         category = json.string("category", "type", "level") ?? "通知"
-        createdAt = json.string("created_at", "create_time", "created", "updated_at", "update_time", "updated", "time", "date") ?? ""
+        let timestamp = json.string("created_at", "create_time", "created", "updated_at", "update_time", "updated", "time", "date") ?? ""
+        createdAt = timestamp
+        date = timestamp.isEmpty ? nil : (
+            (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp)) ?? parseDate(timestamp)
+        )
         url = json.string("url", "link") ?? ""
         read = json.bool("is_read", "isRead", "read", "readed", "has_read") ?? (json.string("read_at", "readAt", "read_time", "readTime") != nil)
+    }
+}
+
+private enum NoticeKind {
+    case site, telegram, task, general
+
+    init(_ item: NoticeItem) {
+        let category = item.category.lowercased()
+        let title = item.title.lowercased()
+        if category.contains("telegram") || title.contains("tg bot") || title.contains("telegram") {
+            self = .telegram
+        } else if category.contains("task") || category.contains("任务")
+                    || title.contains("执行结果") || title.contains("任务") || title.contains("今日数据") {
+            self = .task
+        } else if category == "site" || category.contains("站点") || title.contains("新消息") || title.contains("公告") {
+            self = .site
+        } else {
+            self = .general
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .site: "站点通知"
+        case .telegram: "TG 签到"
+        case .task: "任务动态"
+        case .general: "通知"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .site: "envelope.fill"
+        case .telegram: "paperplane.fill"
+        case .task: "list.bullet.clipboard.fill"
+        case .general: "bell.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .site: HarvestTheme.teal
+        case .telegram: HarvestTheme.blue
+        case .task: HarvestTheme.purple
+        case .general: HarvestTheme.indigo
+        }
+    }
+}
+
+private struct NoticeDay: Identifiable {
+    let date: Date?
+    let notices: [NoticeItem]
+    var id: Date? { date }
+
+    var title: String {
+        guard let date else { return "日期未知" }
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return "今天" }
+        if calendar.isDateInYesterday(date) { return "昨天" }
+        return date.formatted(date: .abbreviated, time: .omitted)
     }
 }
 
@@ -41,6 +107,7 @@ struct NoticeView: View {
     @State private var isLoading = true
     @State private var selectedNotice: NoticeItem?
     @State private var confirmDeleteAll = false
+    @State private var showsUnreadOnly = false
     @State private var cachedAt: Date?
     @State private var usingCachedData = false
     @State private var restoredCache = false
@@ -48,33 +115,7 @@ struct NoticeView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if isLoading { LoadingState() }
-                else if notices.isEmpty { EmptyState(icon: "bell.slash", title: "没有消息", detail: "站点公告、任务结果和系统提醒会出现在这里") }
-                else {
-                    List {
-                        ForEach(notices) { notice in
-                            Button { selectedNotice = notice } label: { NoticeRow(item: notice) }
-                                .buttonStyle(.plain)
-                                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                                .swipeActions(edge: .leading) {
-                                    if !notice.read {
-                                        Button { Task { await markRead(notice) } } label: { Label("已读", systemImage: "checkmark") }.tint(HarvestTheme.green)
-                                    }
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button(role: .destructive) { Task { await delete(notice) } } label: { Label("删除", systemImage: "trash") }
-                                }
-                        }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .background(Color(uiColor: .systemGroupedBackground))
-                    .refreshable { await load() }
-                }
-            }
+            inbox
             .navigationTitle("消息")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -111,6 +152,91 @@ struct NoticeView: View {
                 Button("删除全部", role: .destructive) { Task { await deleteAll() } }
             }
         }
+    }
+
+    private var inbox: some View {
+        let groups = noticeDays
+        return List {
+            if hasUnreadNotices || showsUnreadOnly {
+                Picker("显示消息", selection: $showsUnreadOnly) {
+                    Text("全部").tag(false)
+                    Text(unreadCount > 0 ? "未读 \(unreadCount)" : "未读").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 5, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+
+            ForEach(groups) { group in
+                Section {
+                    ForEach(group.notices) { notice in
+                        messageRow(notice)
+                    }
+                } header: {
+                    Text(group.title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .textCase(nil)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .listSectionSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(HarvestDesignSystem.Palette.groupedBackground)
+        .overlay(alignment: .center) {
+            if isLoading {
+                LoadingState()
+            } else if groups.isEmpty {
+                EmptyState(
+                    icon: showsUnreadOnly ? "checkmark.circle" : "bell.slash",
+                    title: showsUnreadOnly ? "没有未读消息" : "没有消息"
+                )
+            }
+        }
+        .refreshable { await load() }
+    }
+
+    private func messageRow(_ notice: NoticeItem) -> some View {
+        Button { selectedNotice = notice } label: { NoticeRow(item: notice) }
+            .buttonStyle(.plain)
+            .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .swipeActions(edge: .leading) {
+                if !notice.read && notice.serverID > 0 {
+                    Button { Task { await markRead(notice) } } label: {
+                        Label("已读", systemImage: "checkmark")
+                    }
+                    .tint(HarvestTheme.green)
+                }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if notice.serverID > 0 {
+                    Button(role: .destructive) { Task { await delete(notice) } } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                }
+            }
+    }
+
+    private var noticeDays: [NoticeDay] {
+        let calendar = Calendar.current
+        let visible = showsUnreadOnly ? notices.filter { !$0.read } : notices
+        let groups = Dictionary(grouping: visible) { notice in
+            notice.date.map { calendar.startOfDay(for: $0) }
+        }
+        return groups.map { date, notices in
+            NoticeDay(date: date, notices: notices.sorted {
+                ($0.date ?? .distantPast) > ($1.date ?? .distantPast)
+            })
+        }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
+    private var unreadCount: Int {
+        notices.lazy.filter { !$0.read }.count
     }
 
     private var hasUnreadNotices: Bool {
@@ -211,7 +337,7 @@ struct NoticeView: View {
     }
 
     private func syncUnreadCount() async {
-        await appState.updateUnreadNoticeCount(notices.lazy.filter { !$0.read }.count)
+        await appState.updateUnreadNoticeCount(unreadCount)
     }
 }
 
@@ -314,64 +440,49 @@ struct NoticeDetailSheet: View {
     }
 
     private var noticeHeader: some View {
-        let accent = isRead ? Color.secondary : HarvestTheme.coral
-        return VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 11) {
-                Image(systemName: isRead ? "envelope.open.fill" : "envelope.badge.fill")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(accent)
-                    .frame(width: 40, height: 40)
-                    .background(accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(notice.title)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("消息通知")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
+        let kind = NoticeKind(notice)
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                NoticeKindIcon(kind: kind, unread: !isRead)
+                Text(kind.label)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
                 Text(isRead ? "已读" : "未读")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(accent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(accent.opacity(0.10), in: Capsule())
+                    .foregroundStyle(isRead ? Color.secondary : HarvestTheme.blue)
             }
 
-            Divider()
-            HStack(spacing: 8) {
-                Label(notice.category, systemImage: "tag.fill")
-                Spacer(minLength: 8)
-                Label(notice.createdAt, systemImage: "clock")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.70)
+            Text(notice.title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+
+            if let date = notice.date {
+                Text(date.formatted(date: .abbreviated, time: .standard))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if !notice.createdAt.isEmpty {
+                Text(notice.createdAt)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
         .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(accent.opacity(0.13), lineWidth: 0.8)
-        }
     }
 
     private var noticeContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("消息内容", systemImage: "text.alignleft")
-                .font(.headline)
-            Text(markdownAttributedString(formattedNoticeContent(notice.content)))
-                .font(.body)
-                .lineSpacing(5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-        }
-        .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        let content = formattedNoticeContent(notice.content)
+        return Text(markdownAttributedString(content.isEmpty ? "暂无正文" : content))
+            .font(.body)
+            .lineSpacing(5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .padding(14)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -829,69 +940,77 @@ private func formattedNoticeContent(_ rawContent: String) -> String {
 }
 
 struct NoticeRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let item: NoticeItem
 
-    private var accent: Color { item.read ? .secondary : HarvestTheme.coral }
-
     var body: some View {
-        HStack(alignment: .top, spacing: 11) {
-            Image(systemName: item.read ? "envelope.open.fill" : "envelope.badge.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 42, height: 42)
-                .background(accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        let kind = NoticeKind(item)
+        return HStack(alignment: .top, spacing: 10) {
+            NoticeKindIcon(kind: kind, unread: !item.read)
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(item.title)
-                        .font(.subheadline.weight(item.read ? .regular : .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                    Spacer()
-                    if !item.category.isEmpty && item.category != "通知" {
-                        Text(item.category)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(accent)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(accent.opacity(0.09), in: Capsule())
-                    }
-                }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.subheadline.weight(item.read ? .medium : .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
                 if !item.preview.isEmpty {
                     Text(item.preview)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineSpacing(2)
-                        .lineLimit(2)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 }
-                HStack(spacing: 5) {
-                    Image(systemName: "clock")
-                    Text(item.createdAt)
-                    if !item.read {
-                        Spacer()
-                        Circle()
-                            .fill(HarvestTheme.coral)
-                            .frame(width: 6, height: 6)
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+                if dynamicTypeSize.isAccessibilitySize { timeLabel }
             }
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .padding(.top, 14)
+
+            Spacer(minLength: 2)
+
+            if !dynamicTypeSize.isAccessibilitySize {
+                timeLabel.fixedSize(horizontal: true, vertical: false)
+            }
         }
-        .padding(12)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(accent.opacity(item.read ? 0.08 : 0.15), lineWidth: 0.8)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue("\(kind.label)，\(item.read ? "已读" : "未读")")
+    }
+
+    @ViewBuilder
+    private var timeLabel: some View {
+        if let date = item.date {
+            Text(date.formatted(date: .omitted, time: .shortened))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
         }
     }
 }
 
-private func noticePreviewText(_ content: String) -> String {
+private struct NoticeKindIcon: View {
+    let kind: NoticeKind
+    let unread: Bool
+
+    var body: some View {
+        Image(systemName: kind.symbol)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(kind.color)
+            .frame(width: 34, height: 34)
+            .background(kind.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(alignment: .topTrailing) {
+                if unread {
+                    Circle()
+                        .fill(HarvestTheme.blue)
+                        .frame(width: 8, height: 8)
+                        .overlay {
+                            Circle().strokeBorder(HarvestDesignSystem.Palette.surface, lineWidth: 1.4)
+                        }
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+private func noticePreviewText(_ content: String, title: String) -> String {
     let normalized = content.replacingOccurrences(of: "\r\n", with: "\n")
     if normalized.contains("失败站点") || normalized.contains("成功站点") {
         let values = [
@@ -925,10 +1044,28 @@ private func noticePreviewText(_ content: String) -> String {
         .replacingOccurrences(of: "**", with: "")
         .replacingOccurrences(of: "__", with: "")
         .replacingOccurrences(of: "`", with: "")
+    let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,。:：;；!！·—-"))
+    let repeatedTitle = title.trimmingCharacters(in: separators)
+    let titleCount = noticeReportCapture("有\\s*(\\d+)\\s*条新消息", in: title)
     return content
         .components(separatedBy: .newlines)
         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
+        .map { line in
+            guard !repeatedTitle.isEmpty,
+                  let match = line.range(of: repeatedTitle, options: [.anchored, .caseInsensitive]) else {
+                return line
+            }
+            let tail = String(line[match.upperBound...])
+            guard tail.isEmpty || tail.unicodeScalars.first.map(separators.contains) == true else {
+                return line
+            }
+            return tail.trimmingCharacters(in: separators)
+        }
+        .filter { line in
+            guard !line.isEmpty else { return false }
+            return titleCount.isEmpty
+                || line.range(of: "^消息总数\\s*[:：]\\s*\(titleCount)$", options: .regularExpression) == nil
+        }
         .prefix(2)
         .joined(separator: " · ")
 }
