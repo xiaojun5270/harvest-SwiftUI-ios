@@ -744,7 +744,7 @@ final class SitesViewModel: ObservableObject {
         rebuildFilteredSites()
         isLoading = false
         didRestoreCache = true
-        recordAppLog(.info, "站点页面已恢复本地快照（\(snapshot.rows.count) 个站点）")
+        recordAppLog(.info, "站点页面已恢复本地快照（\(restoredSites.count) 个站点）")
     }
 
     func loadOnAppear(_ appState: AppState) async {
