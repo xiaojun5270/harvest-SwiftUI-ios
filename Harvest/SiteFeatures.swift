@@ -170,16 +170,36 @@ struct SiteItem: Identifiable, @unchecked Sendable {
     }
 
     private func dailyDelta(for key: String, aliases: [String]) -> Double {
-        let today = isoDayKey()
-        guard let yesterdayDate = Calendar.current.date(byAdding: .day, value: -1, to: Date()) else { return 0 }
-        let yesterday = isoDayKey(yesterdayDate)
-        let todayRow = statusHistory.first { ($0.string("date") ?? "").hasPrefix(today) }
-        let yesterdayRow = statusHistory.first { ($0.string("date") ?? "").hasPrefix(yesterday) }
+        let date = Date()
+        guard let (todayRow, yesterdayRow) = dailyStatusRows(on: date, dayKey: isoDayKey(date)) else { return 0 }
         let keys = [key] + aliases
-        guard let todayRow, let yesterdayRow,
-              let current = keys.compactMap({ todayRow.double($0) }).first,
+        guard let current = keys.compactMap({ todayRow.double($0) }).first,
               let previous = keys.compactMap({ yesterdayRow.double($0) }).first else { return 0 }
         return current - previous
+    }
+
+    private func dailyStatusRows(on date: Date, dayKey: String) -> (today: [String: Any], yesterday: [String: Any])? {
+        guard let previousDate = Calendar.current.date(byAdding: .day, value: -1, to: date) else { return nil }
+        let yesterday = isoDayKey(previousDate)
+        guard let current = statusHistory.first(where: { $0.string("date")?.hasPrefix(dayKey) == true }),
+              let previous = statusHistory.first(where: { $0.string("date")?.hasPrefix(yesterday) == true }) else {
+            return nil
+        }
+        return (current, previous)
+    }
+
+    fileprivate func cardTraffic(at date: Date) -> (hasTodayData: Bool, upload: Double, download: Double) {
+        let today = isoDayKey(date)
+        let latestUpdate = statusHistory.last?.string("updated_at", "created_at") ?? ""
+        guard latestUpdate.hasPrefix(today) else { return (false, 0, 0) }
+        guard let (current, previous) = dailyStatusRows(on: date, dayKey: today) else { return (true, 0, 0) }
+        let upload = current.double("uploaded", "upload").flatMap { value in
+            previous.double("uploaded", "upload").map { value - $0 }
+        } ?? 0
+        let download = current.double("downloaded", "download").flatMap { value in
+            previous.double("downloaded", "download").map { value - $0 }
+        } ?? 0
+        return (true, upload, download)
     }
 }
 
@@ -414,6 +434,43 @@ enum SiteLevelMilestone {
     case graduation
 }
 
+fileprivate struct SiteCardPresentation {
+    let iconCandidates: [RemoteImageCandidate]
+    let milestone: SiteLevelMilestone?
+    let levelColor: Color
+    let joinedDate: Date?
+    let recentDate: Date?
+    let uploaded: String
+    let downloaded: String
+    let uploadDelta: String
+    let downloadDelta: String
+
+    init(
+        site: SiteItem,
+        iconCandidates: [RemoteImageCandidate],
+        milestone: SiteLevelMilestone?,
+        levelColor: Color,
+        now: Date
+    ) {
+        self.iconCandidates = iconCandidates
+        self.milestone = milestone
+        self.levelColor = levelColor
+        joinedDate = parseDate(site.joinedAt)
+        recentDate = [parseDate(site.latestActive), parseDate(site.updatedAt)].compactMap { $0 }.max()
+        uploaded = formatBytes(site.uploaded)
+        downloaded = formatBytes(site.downloaded)
+        let traffic = site.cardTraffic(at: now)
+        uploadDelta = Self.deltaText(traffic.upload, hasTodayData: traffic.hasTodayData)
+        downloadDelta = Self.deltaText(traffic.download, hasTodayData: traffic.hasTodayData)
+    }
+
+    private static func deltaText(_ value: Double, hasTodayData: Bool) -> String {
+        guard hasTodayData else { return "今日暂无增量" }
+        let prefix = value > 0 ? "+" : value < 0 ? "-" : ""
+        return "今日 \(prefix)\(formatBytes(abs(value)))"
+    }
+}
+
 private struct SiteBrowserTarget: Identifiable {
     let site: SiteItem
     let url: String
@@ -428,9 +485,23 @@ final class SitesViewModel: ObservableObject {
     // background write cannot restore data that the user just cleared.
     private static var fastSnapshotWriteGeneration = 0
 
-    private(set) var sites: [SiteItem] = [] { didSet { scheduleFilteredSitesRebuild() } }
+    private(set) var sites: [SiteItem] = [] {
+        didSet {
+            siteCardPresentations.removeAll(keepingCapacity: true)
+            scheduleFilteredSitesRebuild()
+        }
+    }
     @Published private(set) var filtered: [SiteItem] = []
-    private var siteConfigs: [String: [String: Any]] = [:] { didSet { scheduleFilteredSitesRebuild() } }
+    private var siteConfigs: [String: [String: Any]] = [:] {
+        didSet {
+            siteCardPresentations.removeAll(keepingCapacity: true)
+            scheduleFilteredSitesRebuild()
+        }
+    }
+    private var siteCardPresentations: [Int: SiteCardPresentation] = [:]
+    private var presentationSession: UUID?
+    private var presentationAccessToken = ""
+    private var presentationDay: DateInterval?
     @Published var isLoading = true
     @Published private(set) var automaticLoadError: String?
     @Published private(set) var usingCachedData = false
@@ -1648,6 +1719,27 @@ final class SitesViewModel: ObservableObject {
         return structure.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    fileprivate func cardPresentation(for site: SiteItem, appState: AppState) -> SiteCardPresentation {
+        let now = Date()
+        if presentationSession != appState.sessionID || presentationAccessToken != appState.accessToken
+            || presentationDay?.contains(now) != true {
+            siteCardPresentations.removeAll(keepingCapacity: true)
+            presentationSession = appState.sessionID
+            presentationAccessToken = appState.accessToken
+            presentationDay = Calendar.current.dateInterval(of: .day, for: now)
+        }
+        if let presentation = siteCardPresentations[site.id] { return presentation }
+        let presentation = SiteCardPresentation(
+            site: site,
+            iconCandidates: logoCandidates(for: site, appState: appState),
+            milestone: milestone(for: site),
+            levelColor: levelColor(for: site),
+            now: now
+        )
+        siteCardPresentations[site.id] = presentation
+        return presentation
+    }
+
     func logoCandidates(for site: SiteItem, appState: AppState) -> [RemoteImageCandidate] {
         var candidates: [RemoteImageCandidate] = []
         var seen = Set<String>()
@@ -2026,7 +2118,6 @@ struct SitesView: View {
     @State private var repeatingSite: SiteItem?
     @State private var isRunningGlobalAction = false
     @State private var isVisible = false
-    @State private var isListScrolling = false
 
     init(
         showsAppUpdate: Bool,
@@ -2096,11 +2187,7 @@ struct SitesView: View {
         .onAppear {
             isVisible = true
         }
-        .onDisappear {
-            isVisible = false
-            isListScrolling = false
-        }
-        .onChange(of: selectedSection) { _, _ in isListScrolling = false }
+        .onDisappear { isVisible = false }
         .recoverDataAfterBackground(onSuspend: {}) { duration in
             guard duration >= 30 else { return }
             await model.load(appState, background: true)
@@ -2191,18 +2278,7 @@ struct SitesView: View {
         }
     }
 
-    @ViewBuilder private var siteList: some View {
-        if #available(iOS 18.0, *) {
-            siteListContent.onScrollPhaseChange { _, phase in
-                let scrolling = phase.isScrolling
-                if isListScrolling != scrolling { isListScrolling = scrolling }
-            }
-        } else {
-            siteListContent
-        }
-    }
-
-    private var siteListContent: some View {
+    private var siteList: some View {
         List {
             if model.filtered.isEmpty {
                 emptySiteListContent
@@ -2214,9 +2290,7 @@ struct SitesView: View {
                 SiteRow(
                     site: site,
                     privacy: appState.privacyMode,
-                    iconCandidates: model.logoCandidates(for: site, appState: appState),
-                    milestone: model.milestone(for: site),
-                    levelColor: model.levelColor(for: site),
+                    presentation: model.cardPresentation(for: site, appState: appState),
                     isRefreshing: model.isRefreshing(site),
                     onOpenDetails: { selectedSite = site },
                     onOpenBrowser: { openBrowser(for: site) },
@@ -2252,7 +2326,7 @@ struct SitesView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .environment(
             \.harvestFlowEffectsPaused,
-            parentFlowEffectsPaused || model.isPullRefreshSettling || isListScrolling
+            parentFlowEffectsPaused || model.isPullRefreshSettling
         )
         .refreshable { await model.pullToRefresh(appState) }
     }
@@ -4011,13 +4085,11 @@ private func siteReportedLevelID(_ site: SiteItem) -> Int? {
     return nil
 }
 
-struct SiteRow: View {
+private struct SiteRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let site: SiteItem
     let privacy: Bool
-    let iconCandidates: [RemoteImageCandidate]
-    let milestone: SiteLevelMilestone?
-    let levelColor: Color
+    let presentation: SiteCardPresentation
     let isRefreshing: Bool
     let onOpenDetails: () -> Void
     let onOpenBrowser: () -> Void
@@ -4026,36 +4098,6 @@ struct SiteRow: View {
     let onOpenSignIn: () -> Void
     let onEditCredentials: () -> Void
     let onRetry: () -> Void
-
-    init(
-        site: SiteItem,
-        privacy: Bool,
-        iconCandidates: [RemoteImageCandidate] = [],
-        milestone: SiteLevelMilestone? = nil,
-        levelColor: Color = .gray,
-        isRefreshing: Bool = false,
-        onOpenDetails: @escaping () -> Void = {},
-        onOpenBrowser: @escaping () -> Void = {},
-        onOpenExternalBrowser: @escaping () -> Void = {},
-        onOpenLevel: @escaping () -> Void = {},
-        onOpenSignIn: @escaping () -> Void = {},
-        onEditCredentials: @escaping () -> Void = {},
-        onRetry: @escaping () -> Void = {}
-    ) {
-        self.site = site
-        self.privacy = privacy
-        self.iconCandidates = iconCandidates
-        self.milestone = milestone
-        self.levelColor = levelColor
-        self.isRefreshing = isRefreshing
-        self.onOpenDetails = onOpenDetails
-        self.onOpenBrowser = onOpenBrowser
-        self.onOpenExternalBrowser = onOpenExternalBrowser
-        self.onOpenLevel = onOpenLevel
-        self.onOpenSignIn = onOpenSignIn
-        self.onEditCredentials = onEditCredentials
-        self.onRetry = onRetry
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -4262,8 +4304,8 @@ struct SiteRow: View {
     private var uploadMetric: some View {
         SiteTrafficMetric(
             label: "上传",
-            value: formatBytes(site.uploaded),
-            delta: dailyDeltaText(site.uploadDelta),
+            value: presentation.uploaded,
+            delta: presentation.uploadDelta,
             icon: "arrow.up",
             color: HarvestTheme.green
         )
@@ -4272,8 +4314,8 @@ struct SiteRow: View {
     private var downloadMetric: some View {
         SiteTrafficMetric(
             label: "下载",
-            value: formatBytes(site.downloaded),
-            delta: dailyDeltaText(site.downloadDelta),
+            value: presentation.downloaded,
+            delta: presentation.downloadDelta,
             icon: "arrow.down",
             color: HarvestTheme.blue
         )
@@ -4331,7 +4373,7 @@ struct SiteRow: View {
             Circle()
                 .fill(Color.white)
             CachedAnimatedRemoteImageCandidates(
-                candidates: iconCandidates, maximumPixelSize: size * UIScreen.main.scale
+                candidates: presentation.iconCandidates, maximumPixelSize: size * UIScreen.main.scale
             ) {
                 Image(systemName: site.enabled ? "globe.asia.australia.fill" : "globe.asia.australia")
                     .font(.system(size: size * 0.38, weight: .semibold))
@@ -4380,12 +4422,12 @@ struct SiteRow: View {
             id: "level",
             label: level,
             icon: "medal.fill",
-            color: levelColor
+            color: presentation.levelColor
         )
     }
 
     private var milestoneStatus: SiteStatusDescriptor? {
-        switch milestone {
+        switch presentation.milestone {
         case .graduation:
             return SiteStatusDescriptor(
                 id: "graduation",
@@ -4405,21 +4447,14 @@ struct SiteRow: View {
         }
     }
 
-    private func dailyDeltaText(_ value: Double) -> String {
-        guard site.hasTodayData else { return "今日暂无增量" }
-        let prefix = value > 0 ? "+" : value < 0 ? "-" : ""
-        return "今日 \(prefix)\(formatBytes(abs(value)))"
-    }
-
     private var joinedText: String {
-        guard let joined = parseDate(site.joinedAt) else { return "未登记" }
+        guard let joined = presentation.joinedDate else { return "未登记" }
         let days = max(0, Calendar.current.dateComponents([.day], from: joined, to: Date()).day ?? 0)
         return "\(days / 7)周\(days % 7)天"
     }
 
     private func recentTimeText(relativeTo now: Date) -> String {
-        let dates = [parseDate(site.latestActive), parseDate(site.updatedAt)].compactMap { $0 }
-        guard let mostRecent = dates.max() else { return "-" }
+        guard let mostRecent = presentation.recentDate else { return "-" }
         let elapsed = max(0, now.timeIntervalSince(mostRecent))
         if elapsed < 60 { return "刚刚" }
         let minutes = Int(elapsed / 60)
