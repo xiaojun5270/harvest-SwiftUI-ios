@@ -1914,15 +1914,25 @@ private struct SitesSectionPicker: View {
     let accent: Color
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(SitesContentSection.allCases) { item in
-                sectionButton(item)
+        Group {
+            if #available(iOS 26.0, *) {
+                GlassEffectContainer(spacing: 8) { sectionButtons }
+            } else {
+                sectionButtons
             }
         }
         .harvestGlassSurface(cornerRadius: 22)
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.83), value: section)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("站点页面切换")
+    }
+
+    private var sectionButtons: some View {
+        HStack(spacing: 0) {
+            ForEach(SitesContentSection.allCases) { item in
+                sectionButton(item)
+            }
+        }
     }
 
     private func sectionButton(_ item: SitesContentSection) -> some View {
@@ -1950,12 +1960,20 @@ private struct SitesSectionPicker: View {
         .buttonStyle(SitesHeaderPressStyle())
         .background {
             if isSelected {
-                Capsule()
-                    .fill(accent.opacity(0.17))
-                    .padding(3)
-                    .matchedGeometryEffect(id: "selectedSection", in: indicator)
-                    .transition(.identity)
-                    .allowsHitTesting(false)
+                if #available(iOS 26.0, *) {
+                    Color.clear
+                        .glassEffect(.regular.tint(accent.opacity(0.24)), in: Capsule())
+                        .glassEffectID(item.id, in: indicator)
+                        .padding(3)
+                        .allowsHitTesting(false)
+                } else {
+                    Capsule()
+                        .fill(accent.opacity(0.17))
+                        .padding(3)
+                        .matchedGeometryEffect(id: "selectedSection", in: indicator)
+                        .transition(.identity)
+                        .allowsHitTesting(false)
+                }
             }
         }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -2403,20 +2421,16 @@ private struct SiteSearchFilterBar: View {
         )
     }
 
-    @ViewBuilder private var siteToolbar: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 0) { toolbarButtons }
-        } else {
-            toolbarButtons
-        }
-    }
-
-    private var toolbarButtons: some View {
-        HStack(spacing: HarvestDesignSystem.Spacing.xxs) {
+    private var siteToolbar: some View {
+        HStack(spacing: 0) {
             sortMenu
+            Divider().frame(height: 22).accessibilityHidden(true)
             filterButton
+            Divider().frame(height: 22).accessibilityHidden(true)
             addMenu
         }
+        .padding(.horizontal, 2)
+        .harvestGlassSurface(cornerRadius: HarvestDesignSystem.Radius.medium)
         .fixedSize(horizontal: true, vertical: false)
     }
 
@@ -2506,7 +2520,6 @@ private struct SiteSearchFilterBar: View {
         accent: Color? = nil,
         isBusy: Bool = false
     ) -> some View {
-        let cornerRadius = HarvestDesignSystem.Radius.medium
         let controlSize = HarvestDesignSystem.Layout.controlHeight
         return VStack(spacing: 2) {
             Group {
@@ -2529,12 +2542,7 @@ private struct SiteSearchFilterBar: View {
         .padding(.horizontal, 4)
         .padding(.vertical, 4)
         .frame(minWidth: controlSize, minHeight: controlSize)
-        .background(
-            accent?.opacity(0.11) ?? Color.clear,
-            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        )
-        .harvestGlassSurface(cornerRadius: cornerRadius)
-        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .contentShape(Rectangle())
     }
 
 }
@@ -4075,17 +4083,12 @@ struct SiteRow: View {
             .accessibilityLabel("查看\(privacyMaskedText(site.name, enabled: privacy))详情")
         }
         .padding(11)
-        .background(HarvestDesignSystem.Palette.surface, in: rowShape)
-        .overlay { rowShape.strokeBorder(HarvestDesignSystem.Palette.separator, lineWidth: 0.75) }
+        .harvestGlassSurface(cornerRadius: HarvestTheme.cardCornerRadius)
         .padding(.horizontal, 16)
         .padding(.vertical, 1)
         .contentShape(RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous))
         .allowsHitTesting(!isRefreshing)
         .accessibilityElement(children: .contain)
-    }
-
-    private var rowShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: HarvestTheme.cardCornerRadius, style: .continuous)
     }
 
     private var warningStrip: some View {
