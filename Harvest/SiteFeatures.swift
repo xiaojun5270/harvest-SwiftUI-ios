@@ -1049,7 +1049,6 @@ final class SitesViewModel: ObservableObject {
 
         backgroundRefreshGeneration &+= 1
         let generation = backgroundRefreshGeneration
-        let session = appState.sessionID
         networkRefreshInProgress = true
         await refreshFromNetwork(
             appState,
@@ -1091,6 +1090,7 @@ final class SitesViewModel: ObservableObject {
     private func startBackgroundRefresh(_ appState: AppState, cached: Bool) {
         guard !networkRefreshInProgress else { return }
         networkRefreshInProgress = true
+        let session = appState.sessionID
         backgroundRefreshGeneration &+= 1
         let generation = backgroundRefreshGeneration
         backgroundRefreshTask = Task { @MainActor [weak self] in
