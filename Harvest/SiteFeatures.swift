@@ -1222,7 +1222,7 @@ final class SitesViewModel: ObservableObject {
         do {
             let raw = try await appState.api(
                 APIPath.sites,
-                query: ["cached": cached],
+                query: appState.siteListQuery(cached: cached),
                 timeoutInterval: 15
             )
             guard refreshIsCurrent() else {
@@ -1786,18 +1786,22 @@ final class SitesViewModel: ObservableObject {
                     ))
                 }
             }
-            // Fall back to the conventional /icons/<site>.png filename when
-            // the API row does not provide an explicit icon path.
-            if let url = URL(
-                string: "/icons/\(urlPathSegment(siteName)).png",
-                relativeTo: serverURL
-            )?.absoluteURL,
-               seen.insert(url.absoluteString).inserted {
-                candidates.append(RemoteImageCandidate(
-                    url: url,
-                    headers: headers,
-                    persistentCacheID: "site-icon|\(url.absoluteString)"
-                ))
+            // Fall back to /local/icons/<site>.png (newptools-go) and /icons/<site>.png (go-harvest)
+            let localIconPaths = appState.isNewPToolsBackend
+                ? ["/local/icons/\(urlPathSegment(siteName)).png", "/icons/\(urlPathSegment(siteName)).png"]
+                : ["/icons/\(urlPathSegment(siteName)).png", "/local/icons/\(urlPathSegment(siteName)).png"]
+            for iconPath in localIconPaths {
+                if let url = URL(
+                    string: iconPath,
+                    relativeTo: serverURL
+                )?.absoluteURL,
+                   seen.insert(url.absoluteString).inserted {
+                    candidates.append(RemoteImageCandidate(
+                        url: url,
+                        headers: headers,
+                        persistentCacheID: "site-icon|\(url.absoluteString)"
+                    ))
+                }
             }
             if let url = URL(
                 string: "static/site_favicon/\(urlPathSegment(siteName)).png",

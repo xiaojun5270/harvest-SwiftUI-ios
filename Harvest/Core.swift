@@ -761,6 +761,8 @@ enum APIPath {
     static let sites = "/api/mysite/mysite"
     static let websiteToAdd = "/api/mysite/website/add"
     static let siteSearch = "/api/mysite/search"
+    static let siteSearchHTTP = "/api/mysite/search/http"
+    static let siteMTeamDownload = "/api/mysite/mteam/dl/"
     static let siteStatus = "/api/mysite/info/"
     static let siteSign = "/api/mysite/sign/"
     static let siteRepeat = "/api/mysite/repeat/"
@@ -770,6 +772,9 @@ enum APIPath {
     static let siteImportPTD = "/api/mysite/cookie/ptd"
     static let siteImportCookieCloud = "/api/mysite/cookie/cloud"
     static let downloaders = "/api/option/downloaders"
+    static let downloaderStatusAll = "/api/option/downloaders/status"
+    static let downloaderSpeedHTTP = "/api/option/downloaders/speed/"
+    static let downloaderTorrentsHTTP = "/api/option/downloaders/torrents/"
     static let downloaderSpeed = "/api/ws/downloader/speed"
     static let downloaderTorrents = "/api/ws/downloader"
     static let downloaderMain = "/api/option/downloaders/main/"
@@ -788,6 +793,7 @@ enum APIPath {
     static let pushTorrentMonkey = "/api/option/push_monkey/"
     static let schedules = "/api/option/schedule"
     static let taskTypes = "/api/option/tasks"
+    static let runningTasks = "/api/option/tasks/running"
     static let crontabs = "/api/option/crontabs"
     static let taskResults = "/api/option/task-results/"
     static let taskExecute = "/api/option/exec"
@@ -1361,6 +1367,7 @@ final class AppState: ObservableObject {
     @Published var isBusy = false
     @Published var profile: UserProfile?
     @Published var canOpenAdminUsers = false
+    @Published private(set) var isNewPToolsBackend = false
     @Published var selectedTab = 2
     @Published var pendingResourceSearch: String?
     @Published var searchPresentationGeneration = 0
@@ -1404,6 +1411,31 @@ final class AppState: ObservableObject {
         sessionCacheScope ?? "unidentified|\(normalizeServer(baseURL))"
     }
 
+    func siteListQuery(cached: Bool) -> [String: Any] {
+        if isNewPToolsBackend {
+            return ["cached": cached, "compact": 1]
+        }
+        return ["cached": cached]
+    }
+
+    private static func backendEditionCacheKey(for baseURL: String) -> String {
+        "harvest.backend.newptools.\(baseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+    }
+
+    private func restoreCachedBackendEdition(for server: String) {
+        guard !server.isEmpty else {
+            isNewPToolsBackend = false
+            return
+        }
+        isNewPToolsBackend = UserDefaults.standard.bool(forKey: Self.backendEditionCacheKey(for: server))
+    }
+
+    private func updateBackendEdition(_ detected: Bool, for server: String) {
+        isNewPToolsBackend = detected
+        guard !server.isEmpty else { return }
+        UserDefaults.standard.set(detected, forKey: Self.backendEditionCacheKey(for: server))
+    }
+
     @discardableResult
     func beginInitialPageLoad(_ page: String) -> Bool {
         let key = "\(sessionGeneration):\(page)"
@@ -1423,6 +1455,7 @@ final class AppState: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         baseURL = defaults.string(forKey: "harvest.baseURL") ?? ""
+        isNewPToolsBackend = !baseURL.isEmpty && defaults.bool(forKey: Self.backendEditionCacheKey(for: baseURL))
         accessToken = KeychainStore.get("accessToken") ?? ""
         refreshToken = KeychainStore.get("refreshToken") ?? ""
         appearance = AppAppearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
@@ -1632,6 +1665,7 @@ final class AppState: ObservableObject {
         refreshToken = ""
         profile = nil
         canOpenAdminUsers = false
+        isNewPToolsBackend = false
         isAuthenticated = false
         isRestoringSession = false
         isBusy = false
@@ -1782,6 +1816,7 @@ final class AppState: ObservableObject {
             refreshToken = nextRefreshToken
             profile = nextProfile
             canOpenAdminUsers = false
+            restoreCachedBackendEdition(for: normalized)
             pendingResourceSearch = nil
             selectedTab = nextProfile.isSuperuser ? 2 : 3
             UserDefaults.standard.set(normalized, forKey: "harvest.baseURL")
@@ -1862,6 +1897,7 @@ final class AppState: ObservableObject {
         manualTaskFeedback = nil
         manualTasks.removeAll()
         manualTaskOrder.removeAll()
+        TelegramSessionController.shared.handleHarvestLogout()
         clearSession()
         Task {
             await clearWebSessionData()
@@ -2291,16 +2327,29 @@ final class AppState: ObservableObject {
     func refreshAuthorizationAccess() async {
         guard isAuthenticated else {
             canOpenAdminUsers = false
+            isNewPToolsBackend = false
             return
         }
+        let expectedSessionID = sessionID
+        let expectedBaseURL = baseURL
         do {
             let payload = jsonPayloadDictionary(try await api(APIPath.authInfo, timeoutInterval: 10))
+            guard sessionID == expectedSessionID, baseURL == expectedBaseURL else { return }
             let username = payload?.string("username")?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
+            let edition = payload?.string("edition")?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            let message = payload?.string("message") ?? ""
+            let detectedNewPTools = edition == "self-hosted-open"
+                || message.localizedCaseInsensitiveContains("Go 引擎")
+                || message.localizedCaseInsensitiveContains("newptools")
+            updateBackendEdition(detectedNewPTools, for: expectedBaseURL)
             canOpenAdminUsers = username == "ngfchl@126.com"
+                || (detectedNewPTools && profile?.isSuperuser == true)
         } catch {
-            guard !isRequestCancellation(error) else { return }
+            guard sessionID == expectedSessionID, !isRequestCancellation(error) else { return }
             canOpenAdminUsers = false
             recordAppLog(.warning, "读取授权管理访问条件失败：\(error.localizedDescription)")
         }
@@ -2409,6 +2458,7 @@ final class AppState: ObservableObject {
         refreshToken = ""
         profile = nil
         canOpenAdminUsers = false
+        isNewPToolsBackend = false
         isAuthenticated = false
         unreadNoticeCount = 0
         UserDefaults.standard.set(0, forKey: "notifications.unreadCount")

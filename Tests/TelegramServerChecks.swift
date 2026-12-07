@@ -7,6 +7,9 @@ struct TelegramServerChecks {
         precondition(api.address == "http://192.168.9.107:8787")
         let routedAPI = try TelegramServerAPI(address: "https://example.test/tg/api-docs", token: "sample-token")
         precondition(routedAPI.address == "https://example.test/tg")
+        let integratedAPI = try TelegramServerAPI(address: "http://192.168.9.107:5174/tg-checkin/", token: "", allowsEmptyToken: true)
+        precondition(integratedAPI.address == "http://192.168.9.107:5174")
+        precondition((try? TelegramServerAPI(address: "http://192.168.9.107:5174", token: "")) == nil)
         precondition((try? TelegramServerAPI(address: "https://someone@example.test", token: "sample-token")) == nil)
 
         let discoveryJSON = """

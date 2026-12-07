@@ -14,7 +14,7 @@ struct TelegramServerAPI: Equatable, Sendable {
     let baseURL: URL
     private let token: String
 
-    init(address: String, token: String) throws {
+    init(address: String, token: String = "", allowsEmptyToken: Bool = false) throws {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var parts = URLComponents(string: address),
               let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
@@ -22,13 +22,13 @@ struct TelegramServerAPI: Equatable, Sendable {
               parts.query == nil, parts.fragment == nil else {
             throw TelegramServerError(status: 0, message: "请输入完整的 TG 签到服务地址")
         }
-        let interfaceSuffixes = ["/api-docs", "/docs"]
+        let interfaceSuffixes = ["/api-docs", "/docs", "/tg-checkin-legacy", "/tg-checkin"]
         while parts.path.hasSuffix("/") { parts.path.removeLast() }
         if let suffix = interfaceSuffixes.first(where: { parts.path.hasSuffix($0) }) {
             parts.path = String(parts.path.dropLast(suffix.count))
         }
         let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, !value.contains(where: \.isWhitespace), let url = parts.url else {
+        guard (!value.isEmpty || allowsEmptyToken), !value.contains(where: \.isWhitespace), let url = parts.url else {
             throw TelegramServerError(status: 0, message: "请输入有效的服务访问令牌")
         }
         baseURL = url
@@ -38,8 +38,9 @@ struct TelegramServerAPI: Equatable, Sendable {
     var address: String { baseURL.absoluteString }
 
     func request<Value: Decodable>(_ path: String, method: String = "GET",
-                                   query: [URLQueryItem] = [], body: Data? = nil) async throws -> Value {
-        let data = try await raw(path, method: method, query: query, body: body)
+                                   query: [URLQueryItem] = [], body: Data? = nil,
+                                   bearerToken: String? = nil) async throws -> Value {
+        let data = try await raw(path, method: method, query: query, body: body, bearerToken: bearerToken)
         do { return try JSONDecoder().decode(Value.self, from: data) }
         catch {
             throw TelegramServerError(status: 0, message: "服务返回了无法识别的数据，请检查 TG 签到服务版本")
@@ -47,7 +48,8 @@ struct TelegramServerAPI: Equatable, Sendable {
     }
 
     func raw(_ path: String, method: String = "GET", query: [URLQueryItem] = [],
-             body: Data? = nil, accepts: String = "application/json") async throws -> Data {
+             body: Data? = nil, accepts: String = "application/json",
+             bearerToken: String? = nil) async throws -> Data {
         var url = baseURL.appendingPathComponent("api").appendingPathComponent("v1")
         for part in path.split(separator: "/") { url.appendPathComponent(String(part)) }
         if !query.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
@@ -56,7 +58,10 @@ struct TelegramServerAPI: Equatable, Sendable {
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 35)
         request.httpMethod = method
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let effectiveToken = (bearerToken ?? token).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !effectiveToken.isEmpty {
+            request.setValue("Bearer \(effectiveToken)", forHTTPHeaderField: "Authorization")
+        }
         request.setValue(accepts, forHTTPHeaderField: "Accept")
         if let body {
             request.httpBody = body

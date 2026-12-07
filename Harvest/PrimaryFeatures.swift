@@ -911,7 +911,7 @@ final class DashboardViewModel: ObservableObject {
             do {
                 let raw = try await appState.api(
                     APIPath.sites,
-                    query: ["cached": true],
+                    query: appState.siteListQuery(cached: true),
                     timeoutInterval: 12
                 )
                 guard !Task.isCancelled else { return }
@@ -1015,6 +1015,42 @@ final class DashboardViewModel: ObservableObject {
         recordAppLog(.info, "仪表盘返回前台，正在恢复数据连接")
     }
 
+    private func mergeHTTPDownloaderStatuses(_ appState: AppState) async -> Bool {
+        do {
+            let raw = try await appState.api(APIPath.downloaderStatusAll, timeoutInterval: 10)
+            guard !Task.isCancelled else { return false }
+            let rows = jsonRows(raw)
+            guard !rows.isEmpty else { return false }
+            var liveByKey: [String: [String: Any]] = [:]
+            for row in rows {
+                if let id = row.int("id", "downloader_id", "downloaderId"), id > 0 {
+                    liveByKey[String(id)] = row
+                }
+                if let name = row.string("name"), !name.isEmpty {
+                    liveByKey[name.lowercased()] = row
+                }
+            }
+            guard !liveByKey.isEmpty, !downloaders.isEmpty else { return false }
+            var updated = downloaders
+            var changed = false
+            for index in updated.indices {
+                let downloader = updated[index]
+                guard let live = liveByKey[String(downloader.id)] ?? liveByKey[downloader.name.lowercased()] else { continue }
+                var merged = downloader.raw
+                merged["status"] = live
+                updated[index] = DownloaderItem(merged)
+                changed = true
+            }
+            if changed {
+                downloaders = updated
+                applyDownloaderSpeeds()
+            }
+            return changed
+        } catch {
+            return false
+        }
+    }
+
     private func loadDownloaderSpeeds(_ appState: AppState) async {
         do {
             let raw = try await appState.api(
@@ -1025,6 +1061,9 @@ final class DashboardViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             downloaders = jsonRows(raw).map(DownloaderItem.init)
             applyDownloaderSpeeds()
+            if appState.isNewPToolsBackend || downloaders.allSatisfy({ !$0.hasLiveStatus }) {
+                _ = await mergeHTTPDownloaderStatuses(appState)
+            }
         } catch {
             guard !Task.isCancelled, !isDashboardRequestCancellation(error) else { return }
             recordAppLog(.warning, "仪表盘读取下载器速度失败：\(error.localizedDescription)")
@@ -1032,9 +1071,18 @@ final class DashboardViewModel: ObservableObject {
     }
 
     private func watchDownloaderSpeeds(_ appState: AppState) async {
+        var useHTTPPolling = appState.isNewPToolsBackend
         var lastErrorMessage = ""
         var reconnectAttempt = 0
         while downloaderSpeedMonitoring, !Task.isCancelled {
+            if useHTTPPolling {
+                _ = await mergeHTTPDownloaderStatuses(appState)
+                let interval = max(2, DashboardDownloaderSpeedDefaults.interval)
+                do { try await Task.sleep(for: .seconds(interval)) }
+                catch { return }
+                continue
+            }
+            var receivedFrame = false
             do {
                 let stream = APIClient.shared.streamWebSocket(
                     baseURL: appState.baseURL,
@@ -1044,6 +1092,7 @@ final class DashboardViewModel: ObservableObject {
                 )
                 for try await event in stream {
                     guard downloaderSpeedMonitoring, !Task.isCancelled else { return }
+                    receivedFrame = true
                     lastErrorMessage = ""
                     reconnectAttempt = 0
                     let data = (event["data"] as? [String: Any]) ?? jsonPayloadDictionary(event) ?? [:]
@@ -1071,12 +1120,19 @@ final class DashboardViewModel: ObservableObject {
                 }
             } catch {
                 guard downloaderSpeedMonitoring, !Task.isCancelled else { return }
+                if isTerminalWebSocketError(error) {
+                    useHTTPPolling = true
+                    continue
+                }
                 let message = error.localizedDescription
                 if message != lastErrorMessage {
                     recordAppLog(.warning, "仪表盘下载器速度连接中断：\(message)")
                     lastErrorMessage = message
                 }
-                if isTerminalWebSocketError(error) { return }
+                if !receivedFrame, await mergeHTTPDownloaderStatuses(appState) {
+                    useHTTPPolling = true
+                    continue
+                }
             }
             reconnectAttempt = min(reconnectAttempt + 1, 6)
             let delay = min(60, 1 << reconnectAttempt)
@@ -1191,8 +1247,95 @@ final class DashboardViewModel: ObservableObject {
         if clearRemaining { serverDeadline = nil }
     }
 
+    private func applyServerStatusPayload(_ payload: [String: Any], token: UUID, continuous: Bool) -> Bool {
+        guard payload.string("type") != "connected" else { return false }
+        let cpu = payload.dict("cpu")
+        let memory = payload.dict("memory")
+        let network = payload.dict("network")
+        let memAllocMB = payload.double("mem_alloc_mb")
+        let memSysMB = payload.double("mem_sys_mb")
+        let hasStructuredMetrics = cpu != nil || memory != nil || memAllocMB != nil || memSysMB != nil
+        guard hasStructuredMetrics else { return false }
+
+        let resolvedMemUsage: Double
+        let resolvedMemLimit: Double
+        let resolvedMemPercent: Double
+        if let memory {
+            resolvedMemUsage = memory.double("usage") ?? 0
+            resolvedMemLimit = memory.double("limit", "total") ?? 0
+            resolvedMemPercent = memory.double("percent") ?? (resolvedMemLimit > 0 ? min(100, resolvedMemUsage / resolvedMemLimit * 100) : snapshot.memory)
+        } else {
+            resolvedMemUsage = max(0, (memAllocMB ?? 0) * 1024 * 1024)
+            resolvedMemLimit = max(resolvedMemUsage, (memSysMB ?? 0) * 1024 * 1024)
+            resolvedMemPercent = resolvedMemLimit > 0 ? min(100, (resolvedMemUsage / resolvedMemLimit) * 100) : 0
+        }
+
+        var updatedSnapshot = snapshot
+        updatedSnapshot.cpu = cpu?.double("percent") ?? (memAllocMB != nil ? 0 : updatedSnapshot.cpu)
+        updatedSnapshot.memory = resolvedMemPercent
+        snapshot = updatedSnapshot
+
+        let serverUploadSpeed = network?.double("uploadSpeed", "upload_speed") ?? 0
+        let serverDownloadSpeed = network?.double("downloadSpeed", "download_speed") ?? 0
+        var updatedHistory = serverHistory
+        updatedHistory.append(DashboardServerPoint(
+            date: parseDate(payload.string("timestamp", "time", "created_at")) ?? Date(),
+            isDocker: payload.bool("isDocker", "is_docker") ?? (memAllocMB != nil),
+            cpu: updatedSnapshot.cpu,
+            cpuUsageSeconds: cpu?.double("usageSeconds", "usage_seconds", "usage") ?? 0,
+            cpuLimitCores: cpu?.double("limitCores", "limit_cores", "cores") ?? 0,
+            memory: updatedSnapshot.memory,
+            memoryUsage: resolvedMemUsage,
+            memoryWorkingSet: memory?.double("workingSet", "working_set") ?? resolvedMemUsage,
+            memoryLimit: resolvedMemLimit,
+            uploadSpeed: serverUploadSpeed,
+            downloadSpeed: serverDownloadSpeed,
+            bytesSent: network?.double("bytesSent", "bytes_sent") ?? 0,
+            bytesReceived: network?.double("bytesRecv", "bytes_recv", "bytesReceived", "bytes_received") ?? 0
+        ))
+        if updatedHistory.count > 60 { updatedHistory.removeFirst(updatedHistory.count - 60) }
+        serverHistory = updatedHistory
+        if !serverConnected { serverConnected = true }
+        if serverError != nil { serverError = nil }
+        if !continuous {
+            finishCurrentServerMonitoring(token)
+        }
+        return true
+    }
+
     private func watchServer(_ appState: AppState, token: UUID, continuous: Bool) async {
+        var useHTTPPolling = appState.isNewPToolsBackend
         while isCurrentServerWatch(token), !Task.isCancelled {
+            if useHTTPPolling {
+                do {
+                    let raw = try await appState.api(APIPath.serverStatus, timeoutInterval: 10)
+                    guard isCurrentServerWatch(token), !Task.isCancelled else { return }
+                    if let payload = jsonPayloadDictionary(raw),
+                       applyServerStatusPayload(payload, token: token, continuous: continuous) {
+                        if !continuous { return }
+                    } else if isCurrentServerWatch(token) {
+                        serverConnected = false
+                        if !continuous {
+                            finishCurrentServerMonitoring(token, error: "服务器未返回资源数据")
+                            return
+                        }
+                    }
+                } catch {
+                    if isCurrentServerWatch(token) {
+                        serverConnected = false
+                        if !continuous {
+                            finishCurrentServerMonitoring(token, error: "资源采样失败")
+                            return
+                        }
+                        serverError = "连接失败，正在重试"
+                    }
+                }
+                guard isCurrentServerWatch(token), !Task.isCancelled else { return }
+                do { try await Task.sleep(for: .seconds(max(2, serverInterval))) }
+                catch { return }
+                continue
+            }
+            var receivedValidEvent = false
             do {
                 for try await event in APIClient.shared.streamSSE(
                     baseURL: appState.baseURL,
@@ -1202,49 +1345,37 @@ final class DashboardViewModel: ObservableObject {
                     query: ["interval": serverInterval]
                 ) {
                     guard isCurrentServerWatch(token), !Task.isCancelled else { return }
-                    guard let payload = jsonPayloadDictionary(event),
-                          payload.string("type") != "connected" else { continue }
-                    let cpu = payload.dict("cpu")
-                    let memory = payload.dict("memory")
-                    let network = payload.dict("network")
-                    var updatedSnapshot = snapshot
-                    updatedSnapshot.cpu = cpu?.double("percent") ?? updatedSnapshot.cpu
-                    updatedSnapshot.memory = memory?.double("percent") ?? updatedSnapshot.memory
-                    snapshot = updatedSnapshot
-                    let serverUploadSpeed = network?.double("uploadSpeed", "upload_speed") ?? 0
-                    let serverDownloadSpeed = network?.double("downloadSpeed", "download_speed") ?? 0
-                    var updatedHistory = serverHistory
-                    updatedHistory.append(DashboardServerPoint(
-                        date: parseDate(payload.string("timestamp", "time", "created_at")) ?? Date(),
-                        isDocker: payload.bool("isDocker", "is_docker") ?? false,
-                        cpu: updatedSnapshot.cpu,
-                        cpuUsageSeconds: cpu?.double("usageSeconds", "usage_seconds", "usage") ?? 0,
-                        cpuLimitCores: cpu?.double("limitCores", "limit_cores", "cores") ?? 0,
-                        memory: updatedSnapshot.memory,
-                        memoryUsage: memory?.double("usage") ?? 0,
-                        memoryWorkingSet: memory?.double("workingSet", "working_set") ?? 0,
-                        memoryLimit: memory?.double("limit", "total") ?? 0,
-                        uploadSpeed: serverUploadSpeed,
-                        downloadSpeed: serverDownloadSpeed,
-                        bytesSent: network?.double("bytesSent", "bytes_sent") ?? 0,
-                        bytesReceived: network?.double("bytesRecv", "bytes_recv", "bytesReceived", "bytes_received") ?? 0
-                    ))
-                    if updatedHistory.count > 60 { updatedHistory.removeFirst(updatedHistory.count - 60) }
-                    serverHistory = updatedHistory
-                    if !serverConnected { serverConnected = true }
-                    if serverError != nil { serverError = nil }
-                    if !continuous {
-                        finishCurrentServerMonitoring(token)
-                        return
+                    guard let payload = jsonPayloadDictionary(event) else { continue }
+                    if payload.double("mem_alloc_mb") != nil && payload.dict("cpu") == nil {
+                        useHTTPPolling = true
+                    }
+                    if applyServerStatusPayload(payload, token: token, continuous: continuous) {
+                        receivedValidEvent = true
+                        if !continuous { return }
+                        if useHTTPPolling { break }
                     }
                 }
+                if useHTTPPolling {
+                    guard isCurrentServerWatch(token), !Task.isCancelled else { return }
+                    do { try await Task.sleep(for: .seconds(max(2, serverInterval))) }
+                    catch { return }
+                    continue
+                }
                 if isCurrentServerWatch(token) {
-                    serverConnected = false
-                    if !continuous {
-                        finishCurrentServerMonitoring(token, error: "服务器未返回资源数据")
-                        return
+                    if !receivedValidEvent,
+                       let raw = try? await appState.api(APIPath.serverStatus, timeoutInterval: 10),
+                       let payload = jsonPayloadDictionary(raw),
+                       applyServerStatusPayload(payload, token: token, continuous: continuous) {
+                        useHTTPPolling = true
+                        if !continuous { return }
+                    } else {
+                        serverConnected = false
+                        if !continuous {
+                            finishCurrentServerMonitoring(token, error: "服务器未返回资源数据")
+                            return
+                        }
+                        serverError = "连接已中断，正在重试"
                     }
-                    serverError = "连接已中断，正在重试"
                 }
             } catch {
                 if isCurrentServerWatch(token) {

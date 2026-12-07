@@ -777,27 +777,59 @@ private func noticeDailyDataReport(_ rawContent: String) -> NoticeDailyDataRepor
 
 private func noticeTaskReport(_ rawContent: String) -> NoticeTaskReport? {
     let content = rawContent.replacingOccurrences(of: "\r\n", with: "\n")
-    guard content.contains("失败站点") || content.contains("成功站点") else { return nil }
+    guard content.contains("失败站点") || content.contains("成功站点") || content.contains("错误站点") else { return nil }
 
     let failureRange = content.range(of: "失败站点")
     let successRange = content.range(of: "成功站点")
-    let sectionStarts = [failureRange?.lowerBound, successRange?.lowerBound].compactMap { $0 }
+    let errorRange = content.range(of: "错误站点")
+    let sectionStarts = [failureRange?.lowerBound, successRange?.lowerBound, errorRange?.lowerBound].compactMap { $0 }
     let summaryEnd = sectionStarts.min() ?? content.endIndex
     let summary = String(content[..<summaryEnd])
 
-    let failures = noticeReportEntries(
-        noticeReportSection(content, marker: failureRange, nextMarker: successRange)
+    func nextBound(after marker: Range<String.Index>?) -> Range<String.Index>? {
+        guard let marker else { return nil }
+        return [failureRange, successRange, errorRange]
+            .compactMap { $0 }
+            .filter { $0.lowerBound > marker.upperBound }
+            .min(by: { $0.lowerBound < $1.lowerBound })
+    }
+
+    let failureEntries = noticeReportEntries(
+        noticeReportSection(content, marker: failureRange, nextMarker: nextBound(after: failureRange))
     )
+    let errorEntries = noticeReportEntries(
+        noticeReportSection(content, marker: errorRange, nextMarker: nextBound(after: errorRange))
+    ).map { entry in
+        entry.contains("[错误]") ? entry : "[错误] \(entry)"
+    }
+    let failures = failureEntries + errorEntries
     let successes = noticeReportEntries(
-        noticeReportSection(content, marker: successRange, nextMarker: failureRange),
+        noticeReportSection(content, marker: successRange, nextMarker: nextBound(after: successRange)),
         omittingPlainSuccess: true
     )
 
+    var siteCount = noticeReportCapture("站点数\\s*[:：]\\s*(\\d+)", in: summary)
+    if siteCount.isEmpty {
+        siteCount = noticeReportCapture("(?:总数\\s*[:：]\\s*|共\\s*)(\\d+)\\s*站?", in: summary)
+    }
+    var duration = noticeReportCapture("耗时\\s*[:：]\\s*([0-9.]+\\s*秒)", in: summary)
+    if duration.isEmpty {
+        duration = noticeReportCapture("([0-9]+(?:\\.[0-9]+)?\\s*秒)", in: summary)
+    }
+    let successCount = noticeReportCapture("成功\\s*[:：]?\\s*(\\d+)", in: summary)
+    var failureCount = noticeReportCapture("失败\\s*[:：]?\\s*(\\d+)", in: summary)
+    let errorCount = noticeReportCapture("错误\\s*[:：]?\\s*(\\d+)", in: summary)
+    if let f = Int(failureCount), let e = Int(errorCount), e > 0 {
+        failureCount = "\(f + e)"
+    } else if failureCount.isEmpty, !errorCount.isEmpty {
+        failureCount = errorCount
+    }
+
     return NoticeTaskReport(
-        siteCount: noticeReportCapture("站点数\\s*[:：]\\s*(\\d+)", in: summary),
-        duration: noticeReportCapture("耗时\\s*[:：]\\s*([0-9.]+\\s*秒)", in: summary),
-        successCount: noticeReportCapture("成功\\s*[:：]\\s*(\\d+)", in: summary),
-        failureCount: noticeReportCapture("失败\\s*[:：]\\s*(\\d+)", in: summary),
+        siteCount: siteCount,
+        duration: duration,
+        successCount: successCount,
+        failureCount: failureCount,
         failures: failures,
         successes: successes
     )
@@ -836,10 +868,13 @@ private func noticeReportEntries(_ rawSection: String, omittingPlainSuccess: Boo
     )
     let entries = separated
         .components(separatedBy: .newlines)
-        .map {
-            $0.trimmingCharacters(in: trimCharacters)
+        .map { rawLine -> String in
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            line = line.replacingOccurrences(of: "^[（(]\\d+[）)]\\s*[:：]?\\s*", with: "", options: .regularExpression)
+            line = line.replacingOccurrences(of: "^\\d+\\.\\s*", with: "", options: .regularExpression)
+            return line.trimmingCharacters(in: trimCharacters)
         }
-        .filter { !$0.isEmpty }
+        .filter { !$0.isEmpty && $0 != "无" && !$0.allSatisfy(\.isNumber) }
 
     var seen = Set<String>()
     return entries.filter { entry in
@@ -875,6 +910,11 @@ private func noticeResultParts(_ entry: String) -> (title: String, detail: Strin
             template: "耗时 $1 秒"
         )
         if !title.isEmpty { return (title, detail) }
+    }
+    if let range = entry.range(of: " - ") ?? entry.range(of: "：") ?? entry.range(of: ":") {
+        let left = String(entry[..<range.lowerBound]).trimmingCharacters(in: titleTrimCharacters)
+        let right = String(entry[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !left.isEmpty { return (left, right) }
     }
     guard let separator = entry.firstIndex(where: { $0.isWhitespace }) else {
         return (entry, "")
@@ -1306,9 +1346,18 @@ struct SettingsView: View {
               !Task.isCancelled else { return }
         let email = authorizationInfoValue(raw, keys: ["email", "mail", "user_email", "invite_email"]) as? String
         let username = authorizationInfoValue(raw, keys: ["username", "user_name", "name"]) as? String
+        let edition = (authorizationInfoValue(raw, keys: ["edition"]) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let trimmed = email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let usernameEmail = username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        accountAuthorizationEmail = trimmed.isEmpty ? (usernameEmail.contains("@") ? usernameEmail : nil) : trimmed
+        if !trimmed.isEmpty {
+            accountAuthorizationEmail = trimmed
+        } else if usernameEmail.contains("@") {
+            accountAuthorizationEmail = usernameEmail
+        } else if edition == "self-hosted-open" {
+            accountAuthorizationEmail = "自托管 Go 引擎（免授权）"
+        } else {
+            accountAuthorizationEmail = nil
+        }
         let time = authorizationInfoValue(raw, keys: [
             "time_expire", "expire_time", "expired_at", "expires_at", "authorized_at", "auth_time",
             "updated_at", "created_at", "expire"

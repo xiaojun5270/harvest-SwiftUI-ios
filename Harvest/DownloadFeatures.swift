@@ -8,9 +8,10 @@ func optionalAddTorrentAPIValue(
     _ appState: AppState,
     path: String,
     label: String,
+    query: [String: Any] = [:],
     timeoutInterval: TimeInterval? = nil
 ) async -> Any? {
-    do { return try await appState.api(path, timeoutInterval: timeoutInterval) }
+    do { return try await appState.api(path, query: query, timeoutInterval: timeoutInterval) }
     catch {
         guard !Task.isCancelled, !isRequestCancellation(error) else { return nil }
         recordAppLog(.warning, "添加种子时读取\(label)失败：\(error.localizedDescription)")
@@ -108,9 +109,9 @@ struct DownloaderItem: Identifiable {
             uploadedSession = currentStats.double("uploadedBytes", "uploaded_bytes") ?? 0
             downloadedSession = currentStats.double("downloadedBytes", "downloaded_bytes") ?? 0
             let alternativeEnabled = preferences.bool(
-                "alt-speed-enabled", "altSpeedEnabled", "alternativeSpeedEnabled"
+                "alt-speed-enabled", "altSpeedEnabled", "alternativeSpeedEnabled", "speed_limit_mode"
             ) ?? status.bool(
-                "alt-speed-enabled", "altSpeedEnabled", "alternativeSpeedEnabled"
+                "alt-speed-enabled", "altSpeedEnabled", "alternativeSpeedEnabled", "speed_limit_mode"
             ) ?? false
             let storedUploadLimit = status.double("uploadLimit") ?? 0
             let storedDownloadLimit = status.double("downloadLimit") ?? 0
@@ -150,12 +151,19 @@ struct DownloaderItem: Identifiable {
             downloadLimit = max(0, status.double("dl_rate_limit", "downloadLimit")
                 ?? preferences.double("dl_limit", "downloadLimit") ?? 0)
             alternativeSpeedEnabled = status.bool(
-                "use_alt_speed_limits", "alternativeSpeedEnabled", "alt-speed-enabled", "altSpeedEnabled", "slow_mode"
+                "use_alt_speed_limits", "alternativeSpeedEnabled", "alt-speed-enabled", "altSpeedEnabled", "slow_mode", "speed_limit_mode"
             ) ?? preferences.bool(
-                "use_alt_speed_limits", "alternativeSpeedEnabled", "alt-speed-enabled", "altSpeedEnabled"
+                "use_alt_speed_limits", "alternativeSpeedEnabled", "alt-speed-enabled", "altSpeedEnabled", "speed_limit_mode"
             ) ?? false
         }
-        connectionStatus = status.string("connection_status", "connectionStatus") ?? ""
+        let rawConnectionStatus = status.string("connection_status", "connectionStatus") ?? ""
+        if !rawConnectionStatus.isEmpty {
+            connectionStatus = rawConnectionStatus
+        } else if let online = status.bool("online") {
+            connectionStatus = online ? "connected" : "offline"
+        } else {
+            connectionStatus = ""
+        }
         version = downloaderVersion(status, preferences: preferences)
         hasLiveStatus = !status.isEmpty
         raw = json
@@ -1357,7 +1365,11 @@ final class DownloadsViewModel: ObservableObject {
             }
             if sites.isEmpty {
                 do {
-                    let siteRaw = try await appState.api(APIPath.sites, timeoutInterval: 12)
+                    let siteRaw = try await appState.api(
+                        APIPath.sites,
+                        query: appState.siteListQuery(cached: true),
+                        timeoutInterval: 12
+                    )
                     sites = jsonRows(siteRaw).map(SiteItem.init)
                 } catch {
                     if !isRequestCancellation(error) {
@@ -1663,10 +1675,14 @@ final class DownloadsViewModel: ObservableObject {
         var succeeded = true
         for (downloaderID, items) in grouped where downloaderID > 0 {
             let isTransmission = items.first?.downloaderCategory.lowercased().contains("tr") == true
+            let hashList = items.map(\.torrentHash)
             var body: [String: Any] = isTransmission
-                ? ["command": trCommand, "ids": items.map(\.torrentHash)]
-                : ["command": qbCommand, "torrent_hashes": items.map(\.torrentHash)]
+                ? ["command": trCommand, "ids": hashList, "hashes": hashList]
+                : ["command": qbCommand, "torrent_hashes": hashList, "hashes": hashList]
             for (key, value) in (isTransmission ? trExtra : qbExtra) { body[key] = value }
+            if isTransmission, let deleteData = trExtra["delete_data"] as? Bool, body["delete_files"] == nil {
+                body["delete_files"] = deleteData
+            }
             let ok = await appState.perform(
                 APIPath.downloaderControl + "\(downloaderID)",
                 method: .post,
@@ -1939,11 +1955,31 @@ final class DownloadsViewModel: ObservableObject {
         }
     }
 
+    private static func fetchHTTPDownloaderSpeedEvent(_ appState: AppState) async -> [String: Any]? {
+        do {
+            let raw = try await appState.api(APIPath.downloaderStatusAll, timeoutInterval: 10)
+            let rows = jsonRows(raw)
+            guard !rows.isEmpty else { return nil }
+            var mapped: [String: Any] = [:]
+            for row in rows {
+                if let id = row.int("id", "downloader_id", "downloaderId"), id > 0 {
+                    mapped[String(id)] = row
+                } else if let name = row.string("name"), !name.isEmpty {
+                    mapped[name.lowercased()] = row
+                }
+            }
+            return mapped.isEmpty ? nil : ["data": mapped]
+        } catch {
+            return nil
+        }
+    }
+
     private func scheduleStatusBootstrap(_ appState: AppState) {
         guard statusBootstrapTask == nil, !isWatching,
               UIApplication.shared.applicationState != .background else { return }
         let baseURL = appState.baseURL
         let token = appState.accessToken
+        let preferHTTP = appState.isNewPToolsBackend
         let reference = WeakReference(self)
         let taskID = UUID()
         statusBootstrapTaskID = taskID
@@ -1954,33 +1990,41 @@ final class DownloadsViewModel: ObservableObject {
                     reference.value?.statusBootstrapTaskID = nil
                 }
             }
-            let event = await withTaskGroup(of: DownloaderSpeedEventSnapshot.self) { group in
-                group.addTask {
-                    do {
-                        let stream = APIClient.shared.streamWebSocket(
-                            baseURL: baseURL,
-                            path: APIPath.downloaderSpeed,
-                            token: token,
-                            subscription: ["interval": 1]
-                        )
-                        for try await event in stream {
-                            return DownloaderSpeedEventSnapshot(event: event)
+            var event: [String: Any]?
+            if preferHTTP {
+                event = await Self.fetchHTTPDownloaderSpeedEvent(appState)
+            } else {
+                event = await withTaskGroup(of: DownloaderSpeedEventSnapshot.self) { group in
+                    group.addTask {
+                        do {
+                            let stream = APIClient.shared.streamWebSocket(
+                                baseURL: baseURL,
+                                path: APIPath.downloaderSpeed,
+                                token: token,
+                                subscription: ["interval": 1]
+                            )
+                            for try await item in stream {
+                                return DownloaderSpeedEventSnapshot(event: item)
+                            }
+                        } catch {
+                            if !isRequestCancellation(error) {
+                                recordAppLog(.warning, "下载器首帧状态读取失败：\(error.localizedDescription)")
+                            }
                         }
-                    } catch {
-                        if !isRequestCancellation(error) {
-                            recordAppLog(.warning, "下载器首帧状态读取失败：\(error.localizedDescription)")
-                        }
+                        return DownloaderSpeedEventSnapshot(event: nil)
                     }
-                    return DownloaderSpeedEventSnapshot(event: nil)
+                    group.addTask {
+                        do { try await Task.sleep(for: .seconds(8)) }
+                        catch { return DownloaderSpeedEventSnapshot(event: nil) }
+                        return DownloaderSpeedEventSnapshot(event: nil)
+                    }
+                    let first = await group.next()?.event
+                    group.cancelAll()
+                    return first
                 }
-                group.addTask {
-                    do { try await Task.sleep(for: .seconds(8)) }
-                    catch { return DownloaderSpeedEventSnapshot(event: nil) }
-                    return DownloaderSpeedEventSnapshot(event: nil)
+                if event == nil, !Task.isCancelled {
+                    event = await Self.fetchHTTPDownloaderSpeedEvent(appState)
                 }
-                let first = await group.next()?.event
-                group.cancelAll()
-                return first
             }
             guard let model = reference.value, !Task.isCancelled else { return }
             if let event { model.applyDownloaderSpeedEvent(event, appState: appState) }
@@ -2212,10 +2256,21 @@ final class DownloadsViewModel: ObservableObject {
     }
 
     private static func watchDownloaderSpeeds(_ reference: WeakReference, appState: AppState) async {
+        var useHTTPPolling = appState.isNewPToolsBackend
         var reconnectAttempt = 0
         var lastErrorMessage = ""
         var lastReconnectDelay = 0
         while reference.value?.isWatching == true && !Task.isCancelled {
+            if useHTTPPolling {
+                if let event = await fetchHTTPDownloaderSpeedEvent(appState),
+                   reference.value?.isWatching == true, !Task.isCancelled {
+                    reference.value?.applyDownloaderSpeedEvent(event, appState: appState)
+                }
+                let interval = max(2, DownloaderRefreshDefaults.speedInterval)
+                do { try await Task.sleep(for: .seconds(interval)) }
+                catch { return }
+                continue
+            }
             var receivedFrame = false
             do {
                 let stream = APIClient.shared.streamWebSocket(
@@ -2234,12 +2289,20 @@ final class DownloadsViewModel: ObservableObject {
                 }
             } catch {
                 guard reference.value?.isWatching == true, !Task.isCancelled else { return }
+                if isTerminalWebSocketError(error) {
+                    useHTTPPolling = true
+                    continue
+                }
                 let message = error.localizedDescription
                 if message != lastErrorMessage {
                     recordAppLog(.warning, "下载器速度连接中断：\(message)")
                     lastErrorMessage = message
                 }
-                if isTerminalWebSocketError(error) { return }
+                if !receivedFrame, let fallback = await fetchHTTPDownloaderSpeedEvent(appState) {
+                    reference.value?.applyDownloaderSpeedEvent(fallback, appState: appState)
+                    useHTTPPolling = true
+                    continue
+                }
             }
             guard reference.value?.isWatching == true, !Task.isCancelled else { return }
             if receivedFrame { reconnectAttempt = 0 }
@@ -2378,6 +2441,62 @@ final class DownloadsViewModel: ObservableObject {
         value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    private static func decodeTorrentSnapshotOffMain(
+        _ rawPayload: Any,
+        downloaderID: Int,
+        downloaderCategory: String
+    ) async -> DecodedTorrentSnapshot? {
+        let update = TorrentRawResponse(value: rawPayload)
+        let worker = Task.detached(priority: .utility) { () -> DecodedTorrentSnapshot? in
+            guard !Task.isCancelled,
+                  let items = decodeTorrentItems(
+                    from: update.value, downloaderID: downloaderID, downloaderCategory: downloaderCategory
+                  ) else {
+                return nil
+            }
+            let root = jsonDictionary(update.value) ?? [:]
+            let declaredTotal = downloaderTotalMetricInt(root, category: downloaderCategory)
+            let isComplete = declaredTotal.map { $0 > 0 && Set(items.map(\.id)).count == $0 } ?? false
+            var hasher = Hasher()
+            hasher.combine(items.count)
+            hasher.combine(isComplete)
+            for item in items {
+                guard !Task.isCancelled else { return nil }
+                hasher.combine(item.id)
+                hasher.combine(item.name)
+                hasher.combine(item.subtitle)
+                hasher.combine(item.status)
+                hasher.combine(item.progress)
+                hasher.combine(item.uploadSpeed)
+                hasher.combine(item.downloadSpeed)
+                hasher.combine(item.ratio)
+                hasher.combine(item.queuePosition)
+                hasher.combine(item.seedCount)
+                hasher.combine(item.peerCount)
+                hasher.combine(item.remaining)
+                hasher.combine(item.downloadLimit)
+                hasher.combine(item.uploadLimit)
+                hasher.combine(item.ratioLimit)
+                hasher.combine(item.addedTimestamp)
+                hasher.combine(item.completedTimestamp)
+                hasher.combine(item.activityTimestamp)
+                hasher.combine(item.lastSeenCompleteTimestamp)
+                hasher.combine(item.category)
+                hasher.combine(item.tags)
+                hasher.combine(item.savePath)
+                hasher.combine(item.trackerURLs)
+                hasher.combine(item.downloaded)
+                hasher.combine(item.uploaded)
+                hasher.combine(item.errorText)
+            }
+            return DecodedTorrentSnapshot(items: items, signature: hasher.finalize(), isComplete: isComplete)
+        }
+        return await withTaskCancellationHandler(
+            operation: { await worker.value },
+            onCancel: { worker.cancel() }
+        )
+    }
+
     private static func watchDownloader(
         _ reference: WeakReference,
         appState: AppState,
@@ -2392,10 +2511,45 @@ final class DownloadsViewModel: ObservableObject {
                 reference.value?.socketConnections.remove(downloader.id)
             }
         }
+        var useHTTPPolling = appState.isNewPToolsBackend
         var reconnectAttempt = 0
         var lastErrorMessage = ""
         var lastReconnectDelay = 0
         while reference.value?.isCurrentWatch(downloader.id, token: token) == true && !Task.isCancelled {
+            if useHTTPPolling {
+                let pollInterval = max(3, reference.value?.refreshInterval ?? DownloaderRefreshDefaults.interval)
+                do { try await Task.sleep(for: .seconds(pollInterval)) }
+                catch { return }
+                guard reference.value?.isCurrentWatch(downloader.id, token: token) == true,
+                      !Task.isCancelled else { return }
+                do {
+                    let main = try await appState.api(
+                        "\(APIPath.downloaderMain)\(downloader.id)",
+                        timeoutInterval: 15
+                    )
+                    guard reference.value?.isCurrentWatch(downloader.id, token: token) == true,
+                          !Task.isCancelled else { return }
+                    if let snapshot = await decodeTorrentSnapshotOffMain(
+                        main,
+                        downloaderID: downloader.id,
+                        downloaderCategory: downloader.category
+                    ) {
+                        guard reference.value?.isCurrentWatch(downloader.id, token: token) == true,
+                              !Task.isCancelled else { return }
+                        reference.value?.socketConnections.insert(downloader.id)
+                        reference.value?.applyTorrentSnapshot(
+                            snapshot,
+                            downloaderID: downloader.id,
+                            appState: appState
+                        )
+                    }
+                } catch {
+                    if !isRequestCancellation(error) {
+                        reference.value?.socketConnections.remove(downloader.id)
+                    }
+                }
+                continue
+            }
             do {
                 let stream = APIClient.shared.streamWebSocket(
                     baseURL: appState.baseURL,
@@ -2427,56 +2581,10 @@ final class DownloadsViewModel: ObservableObject {
                             row["name"] != nil || row["hash"] != nil || row["state"] != nil
                         }
                     guard hasExplicitSnapshot || looksLikeDirectSnapshot else { continue }
-                    let update = TorrentRawResponse(value: payload)
-                    let downloaderID = downloader.id
-                    let downloaderCategory = downloader.category
-                    let worker = Task.detached(priority: .utility) { () -> DecodedTorrentSnapshot? in
-                        guard !Task.isCancelled,
-                              let items = decodeTorrentItems(
-                                from: update.value, downloaderID: downloaderID, downloaderCategory: downloaderCategory
-                              ) else {
-                            return nil
-                        }
-                        let root = jsonDictionary(update.value) ?? [:]
-                        let declaredTotal = downloaderTotalMetricInt(root, category: downloaderCategory)
-                        let isComplete = declaredTotal.map { $0 > 0 && Set(items.map(\.id)).count == $0 } ?? false
-                        var hasher = Hasher()
-                        hasher.combine(items.count)
-                        hasher.combine(isComplete)
-                        for item in items {
-                            guard !Task.isCancelled else { return nil }
-                            hasher.combine(item.id)
-                            hasher.combine(item.name)
-                            hasher.combine(item.subtitle)
-                            hasher.combine(item.status)
-                            hasher.combine(item.progress)
-                            hasher.combine(item.uploadSpeed)
-                            hasher.combine(item.downloadSpeed)
-                            hasher.combine(item.ratio)
-                            hasher.combine(item.queuePosition)
-                            hasher.combine(item.seedCount)
-                            hasher.combine(item.peerCount)
-                            hasher.combine(item.remaining)
-                            hasher.combine(item.downloadLimit)
-                            hasher.combine(item.uploadLimit)
-                            hasher.combine(item.ratioLimit)
-                            hasher.combine(item.addedTimestamp)
-                            hasher.combine(item.completedTimestamp)
-                            hasher.combine(item.activityTimestamp)
-                            hasher.combine(item.lastSeenCompleteTimestamp)
-                            hasher.combine(item.category)
-                            hasher.combine(item.tags)
-                            hasher.combine(item.savePath)
-                            hasher.combine(item.trackerURLs)
-                            hasher.combine(item.downloaded)
-                            hasher.combine(item.uploaded)
-                            hasher.combine(item.errorText)
-                        }
-                        return DecodedTorrentSnapshot(items: items, signature: hasher.finalize(), isComplete: isComplete)
-                    }
-                    let snapshot = await withTaskCancellationHandler(
-                        operation: { await worker.value },
-                        onCancel: { worker.cancel() }
+                    let snapshot = await decodeTorrentSnapshotOffMain(
+                        payload,
+                        downloaderID: downloader.id,
+                        downloaderCategory: downloader.category
                     )
                     guard !Task.isCancelled,
                           reference.value?.isCurrentWatch(downloader.id, token: token) == true else { return }
@@ -2492,6 +2600,10 @@ final class DownloadsViewModel: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
+                if isTerminalWebSocketError(error) {
+                    useHTTPPolling = true
+                    continue
+                }
                 if reference.value?.isCurrentWatch(downloader.id, token: token) == true {
                     reference.value?.socketConnections.remove(downloader.id)
                     let message = error.localizedDescription
@@ -2500,7 +2612,10 @@ final class DownloadsViewModel: ObservableObject {
                         lastErrorMessage = message
                     }
                 }
-                if isTerminalWebSocketError(error) { return }
+                if reconnectAttempt >= 1 {
+                    useHTTPPolling = true
+                    continue
+                }
             }
             if reference.value?.isCurrentWatch(downloader.id, token: token) == true, !Task.isCancelled {
                 reconnectAttempt = min(reconnectAttempt + 1, 6)
@@ -5051,6 +5166,9 @@ struct TorrentDetailSheet: View {
             detail = updated
         } catch {
             guard !isRequestCancellation(error) else { return }
+            if let apiError = error as? APIError, apiError.statusCode == 404 {
+                return
+            }
             loadError = "加载详情失败：\(error.localizedDescription)"
         }
     }
@@ -5717,6 +5835,24 @@ struct AddTorrentSheet: View {
             body["forced"] = forced
             if !stopCondition.isEmpty { body["stop_condition"] = stopCondition }
             if !shareLimitAction.isEmpty { body["share_limit_action"] = shareLimitAction }
+        }
+
+        if appState.isNewPToolsBackend {
+            var goBody: [String: Any] = [
+                "urls": urls,
+                "paused": paused,
+                "skip_checking": skipChecking
+            ]
+            if urls.count == 1 { goBody["url"] = urls[0] }
+            if !trimmedPath.isEmpty { goBody["save_path"] = trimmedPath }
+            if !trimmedCategory.isEmpty { goBody["category"] = trimmedCategory }
+            if !trimmedCookie.isEmpty { goBody["cookie"] = trimmedCookie }
+            if !tagValues.isEmpty { goBody["tags"] = tagValues.joined(separator: ",") }
+            if await appState.perform("\(APIPath.pushTorrent)/\(downloaderID)", method: .post, body: goBody) {
+                await onSaved()
+                dismiss()
+            }
+            return
         }
 
         if urls.count > 1 {

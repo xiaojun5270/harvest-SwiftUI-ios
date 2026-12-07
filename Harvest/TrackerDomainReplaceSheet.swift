@@ -203,6 +203,15 @@ struct TrackerDomainReplaceSheet: View {
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
+        if appState.isNewPToolsBackend {
+            do {
+                taskID = try await submitPerDownloader(replacement)
+                submitted = replacement
+            } catch {
+                if !isRequestCancellation(error) { errorMessage = error.localizedDescription }
+            }
+            return
+        }
         do {
             let raw = try await appState.api(
                 APIPath.downloaderReplaceTrackerDomain,
@@ -213,8 +222,33 @@ struct TrackerDomainReplaceSheet: View {
             let payload = jsonPayloadDictionary(raw)
             taskID = payload?.string("task_id", "taskId") ?? jsonDictionary(raw)?.string("task_id", "taskId")
             submitted = replacement
+        } catch let apiError as APIError where [404, 405].contains(apiError.statusCode) {
+            do {
+                taskID = try await submitPerDownloader(replacement)
+                submitted = replacement
+            } catch {
+                if !isRequestCancellation(error) { errorMessage = error.localizedDescription }
+            }
         } catch {
             if !isRequestCancellation(error) { errorMessage = error.localizedDescription }
         }
+    }
+
+    @MainActor private func submitPerDownloader(_ replacement: TrackerDomainReplacement) async throws -> String? {
+        var totalUpdated = 0
+        for downloaderID in replacement.downloaderIDs {
+            let raw = try await appState.api(
+                "\(APIPath.downloaderReplaceTrackers)\(downloaderID)",
+                method: .put,
+                body: [
+                    "old_domain": replacement.oldDomain,
+                    "new_domain": replacement.newDomain
+                ],
+                timeoutInterval: 30
+            )
+            let payload = jsonPayloadDictionary(raw)
+            totalUpdated += payload?.int("updated") ?? 0
+        }
+        return "已替换 \(totalUpdated) 个种子 Tracker"
     }
 }

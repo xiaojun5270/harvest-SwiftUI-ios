@@ -830,25 +830,38 @@ private struct TaskExecutionReport {
         let trafficSection = taskResultSection(
             content,
             marker: "数据列表",
-            endMarkers: ["站点信息抓取结束", "失败站点", "成功站点"]
+            endMarkers: ["站点信息抓取结束", "失败站点", "成功站点", "错误站点"]
         )
         let parsedTraffic = taskResultTrafficEntries(
             trafficSection.isEmpty ? content : trafficSection
         )
-        let parsedFailures = taskResultSiteEntries(
-            taskResultSection(content, marker: "失败站点", endMarkers: ["成功站点"])
-        )
-        let parsedSuccesses = taskResultSiteEntries(
-            taskResultSection(content, marker: "成功站点", endMarkers: [])
-        )
+        let failureSection = taskResultSection(content, marker: "失败站点", endMarkers: ["成功站点", "错误站点"])
+        let errorSection = taskResultSection(content, marker: "错误站点", endMarkers: ["成功站点", "失败站点"])
+        let successSection = taskResultSection(content, marker: "成功站点", endMarkers: ["失败站点", "错误站点"])
+
+        let parsedFailures = taskResultSiteEntries(failureSection)
+            + taskResultSiteEntries(errorSection).map { entry in
+                let detail = entry.detail.hasPrefix("[错误]") ? entry.detail : "[错误] \(entry.detail)"
+                return TaskExecutionSiteEntry(site: entry.site, detail: detail.trimmingCharacters(in: .whitespaces))
+            }
+        let parsedSuccesses = taskResultSiteEntries(successSection)
         let summaryContent = taskResultContentBefore(
             content,
-            markers: ["失败站点", "成功站点"]
+            markers: ["失败站点", "成功站点", "错误站点"]
         )
 
-        let parsedSiteCount = taskResultCapture("站点数\\s*[:：]\\s*(\\d+)", in: summaryContent)
-        let parsedSuccessCount = taskResultCapture("成功\\s*[:：]\\s*(\\d+)", in: summaryContent)
-        let parsedFailureCount = taskResultCapture("失败\\s*[:：]\\s*(\\d+)", in: summaryContent)
+        var parsedSiteCount = taskResultCapture("站点数\\s*[:：]\\s*(\\d+)", in: summaryContent)
+        if parsedSiteCount.isEmpty {
+            parsedSiteCount = taskResultCapture("(?:总数\\s*[:：]\\s*|共\\s*)(\\d+)\\s*站?", in: summaryContent)
+        }
+        let parsedSuccessCount = taskResultCapture("成功\\s*[:：]?\\s*(\\d+)", in: summaryContent)
+        var parsedFailureCount = taskResultCapture("失败\\s*[:：]?\\s*(\\d+)", in: summaryContent)
+        let parsedErrorCount = taskResultCapture("错误\\s*[:：]?\\s*(\\d+)", in: summaryContent)
+        if let f = Int(parsedFailureCount), let e = Int(parsedErrorCount), e > 0 {
+            parsedFailureCount = "\(f + e)"
+        } else if parsedFailureCount.isEmpty, !parsedErrorCount.isEmpty {
+            parsedFailureCount = parsedErrorCount
+        }
         let parsedTotalUpload = taskResultCapture(
             "总上传\\s*[:：]\\s*([0-9]+(?:\\.[0-9]+)?\\s*(?:[KMGTPE]?i?B|B))",
             in: content
@@ -866,10 +879,13 @@ private struct TaskExecutionReport {
         let resolvedFailureCount = parsedFailureCount.isEmpty && !parsedFailures.isEmpty
             ? "\(parsedFailures.count)"
             : parsedFailureCount
-        let parsedDuration = taskResultCapture(
+        var parsedDuration = taskResultCapture(
             "耗时\\s*[:：]\\s*([0-9]+(?:\\.[0-9]+)?\\s*秒)",
             in: summaryContent
         )
+        if parsedDuration.isEmpty {
+            parsedDuration = taskResultCapture("([0-9]+(?:\\.[0-9]+)?\\s*秒)", in: summaryContent)
+        }
         let structured = !parsedTotalUpload.isEmpty || !parsedTotalDownload.isEmpty ||
             !resolvedSiteCount.isEmpty || !resolvedSuccessCount.isEmpty || !resolvedFailureCount.isEmpty ||
             !parsedDuration.isEmpty || !parsedTraffic.isEmpty || !parsedFailures.isEmpty || !parsedSuccesses.isEmpty
@@ -1488,15 +1504,19 @@ private func taskResultSiteEntries(_ rawSection: String) -> [TaskExecutionSiteEn
 }
 
 private func taskResultSiteParts(_ entry: String) -> (site: String, detail: String)? {
+    let cleaned = entry.replacingOccurrences(of: "^\\d+\\.\\s*", with: "", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleaned.isEmpty, cleaned != "无",
+          !cleaned.hasPrefix("("), !cleaned.hasPrefix("（") else { return nil }
     let resultMarkers = [
         "解析站点信息失败", "获取站点信息失败", "获取站点信息成功",
         "签到失败", "签到成功", "已签到", "未签到", "未开启或不支持签到"
     ]
     for marker in resultMarkers {
-        guard let markerRange = entry.range(of: marker) else { continue }
+        guard let markerRange = cleaned.range(of: marker) else { continue }
         let titleTrim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":：,，-—"))
-        let site = String(entry[..<markerRange.lowerBound]).trimmingCharacters(in: titleTrim)
-        var detail = String(entry[markerRange.lowerBound...])
+        let site = String(cleaned[..<markerRange.lowerBound]).trimmingCharacters(in: titleTrim)
+        var detail = String(cleaned[markerRange.upperBound...])
         if detail.hasPrefix(marker) { detail.removeFirst(marker.count) }
         detail = detail.trimmingCharacters(in: titleTrim)
         detail = taskResultReplacingMatches(
@@ -1505,6 +1525,13 @@ private func taskResultSiteParts(_ entry: String) -> (site: String, detail: Stri
             template: "耗时 $1 秒"
         )
         return (site, detail)
+    }
+    if let range = cleaned.range(of: " - ") ?? cleaned.range(of: "：") ?? cleaned.range(of: ":") {
+        let site = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-—·")))
+        let detail = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !site.isEmpty, site.count <= 32 {
+            return (site, detail)
+        }
     }
     return nil
 }
@@ -2131,51 +2158,16 @@ final class SearchViewModel: ObservableObject {
                     statusMessage = "未找到相关影视信息"
                 }
             } else {
-                var resourceWarnings: [String] = []
-                for try await event in APIClient.shared.streamSSE(
-                    baseURL: appState.baseURL,
-                    path: APIPath.siteSearch,
-                    token: appState.accessToken,
-                    body: [
-                        "key": term,
-                        "max_count": maxCount,
-                        "sites": sitesEnabled ? selectedSiteIDs.sorted().map { String($0) } : []
-                    ],
-                    timeoutInterval: 30
-                ) {
-                    guard searchGeneration == generation else { return }
-                    if let message = jsonMessage(event), !message.isEmpty {
-                        if resourceSearchMessages.last != message {
-                            resourceSearchMessages.append(message)
-                        }
-                        if statusMessage != message { statusMessage = message }
-                    }
-                    let explicitlyFailed = event.bool("succeed", "success") == false
-                        || event.int("code").map { $0 != 0 } == true
-                    if explicitlyFailed {
-                        if let message = jsonMessage(event), !message.isEmpty,
-                           !resourceWarnings.contains(message) {
-                            resourceWarnings.append(message)
-                            recordAppLog(.warning, "资源搜索子任务失败：\(message)")
-                        }
-                        continue
-                    }
-                    if let data = event["data"] {
-                        let rows = jsonRows(data)
-                        if rows.isEmpty, let row = jsonDictionary(data) { appendResourceRows([row]) }
-                        else { appendResourceRows(rows) }
-                    }
-                }
-                guard searchGeneration == generation, !Task.isCancelled else { return }
-                flushPendingResourceItems()
-                if resourceItems.isEmpty {
-                    statusMessage = resourceWarnings.last ?? "未找到相关资源"
+                if appState.isNewPToolsBackend {
+                    try await searchResourcesHTTP(appState, term: term, generation: generation)
                 } else {
-                    statusMessage = resourceWarnings.isEmpty
-                        ? "已找到 \(resourceItems.count) 条资源"
-                        : "已找到 \(resourceItems.count) 条资源，部分站点搜索失败"
+                    do {
+                        try await searchResourcesSSE(appState, term: term, generation: generation)
+                    } catch let apiError as APIError where [404, 405].contains(apiError.statusCode) {
+                        guard searchGeneration == generation, !Task.isCancelled else { return }
+                        try await searchResourcesHTTP(appState, term: term, generation: generation)
+                    }
                 }
-                if resourceSearchMessages.last != statusMessage { resourceSearchMessages.append(statusMessage) }
             }
         } catch is CancellationError {
             return
@@ -2214,6 +2206,87 @@ final class SearchViewModel: ObservableObject {
                 resourceSearchMessages.append(statusMessage)
             }
         }
+    }
+
+    private func searchResourcesSSE(_ appState: AppState, term: String, generation: Int) async throws {
+        var resourceWarnings: [String] = []
+        for try await event in APIClient.shared.streamSSE(
+            baseURL: appState.baseURL,
+            path: APIPath.siteSearch,
+            token: try await appState.realtimeAccessToken(),
+            body: [
+                "key": term,
+                "max_count": maxCount,
+                "sites": sitesEnabled ? selectedSiteIDs.sorted().map { String($0) } : []
+            ],
+            timeoutInterval: 30
+        ) {
+            guard searchGeneration == generation else { return }
+            if let message = jsonMessage(event), !message.isEmpty {
+                if resourceSearchMessages.last != message {
+                    resourceSearchMessages.append(message)
+                }
+                if statusMessage != message { statusMessage = message }
+            }
+            let explicitlyFailed = event.bool("succeed", "success") == false
+                || event.int("code").map { $0 != 0 } == true
+            if explicitlyFailed {
+                if let message = jsonMessage(event), !message.isEmpty,
+                   !resourceWarnings.contains(message) {
+                    resourceWarnings.append(message)
+                    recordAppLog(.warning, "资源搜索子任务失败：\(message)")
+                }
+                continue
+            }
+            if let data = event["data"] {
+                let rows = jsonRows(data)
+                if rows.isEmpty, let row = jsonDictionary(data) { appendResourceRows([row]) }
+                else { appendResourceRows(rows) }
+            }
+        }
+        guard searchGeneration == generation, !Task.isCancelled else { return }
+        flushPendingResourceItems()
+        if resourceItems.isEmpty {
+            statusMessage = resourceWarnings.last ?? "未找到相关资源"
+        } else {
+            statusMessage = resourceWarnings.isEmpty
+                ? "已找到 \(resourceItems.count) 条资源"
+                : "已找到 \(resourceItems.count) 条资源，部分站点搜索失败"
+        }
+        if resourceSearchMessages.last != statusMessage { resourceSearchMessages.append(statusMessage) }
+    }
+
+    private func searchResourcesHTTP(_ appState: AppState, term: String, generation: Int) async throws {
+        var body: [String: Any] = [
+            "key": term,
+            "max_count": maxCount
+        ]
+        if sitesEnabled, !selectedSiteIDs.isEmpty {
+            body["site_ids"] = selectedSiteIDs.sorted()
+        }
+        let raw = try await appState.api(
+            APIPath.siteSearchHTTP,
+            method: .post,
+            body: body,
+            timeoutInterval: 45
+        )
+        guard searchGeneration == generation, !Task.isCancelled else { return }
+        let normalizedRows: [[String: Any]] = jsonRows(raw).map { row in
+            var copy = row
+            // newptools-go uses go-harvest's hr=true (safe/non-HR) boolean convention.
+            if let isSafeNonHR = copy["hr"] as? Bool {
+                copy["hr"] = !isSafeNonHR
+            }
+            return copy
+        }
+        appendResourceRows(normalizedRows)
+        flushPendingResourceItems()
+        if resourceItems.isEmpty {
+            statusMessage = "未找到相关资源"
+        } else {
+            statusMessage = "已找到 \(resourceItems.count) 条资源"
+        }
+        if resourceSearchMessages.last != statusMessage { resourceSearchMessages.append(statusMessage) }
     }
 
     private static func fetchMedia(
@@ -2287,7 +2360,11 @@ final class SearchViewModel: ObservableObject {
             await Task.yield()
         }
         do {
-            let raw = try await appState.api(APIPath.sites, timeoutInterval: 12)
+            let raw = try await appState.api(
+                APIPath.sites,
+                query: appState.siteListQuery(cached: true),
+                timeoutInterval: 12
+            )
             let allSites = jsonRows(raw)
             publishSearchSites(allSites.map(SiteItem.init))
             await appState.writeSessionCache(allSites, name: "site.info.list")
@@ -5700,6 +5777,7 @@ struct ResourcePushSheet: View {
             appState,
             path: APIPath.sites,
             label: "站点列表",
+            query: appState.siteListQuery(cached: true),
             timeoutInterval: 10
         )
         async let tagsValue = optionalAddTorrentAPIValue(
@@ -5807,18 +5885,61 @@ struct ResourcePushSheet: View {
     private func push() async {
         isSaving = true
         defer { isSaving = false }
+        var resolvedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSiteIdentifier = siteIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tagValues = tags.split(separator: ",").compactMap { normalizedResourcePushLabel(String($0)) }
+
+        if appState.isNewPToolsBackend {
+            if let directDL = item.string("download_url", "downloadUrl")?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !directDL.isEmpty,
+               (resolvedURL.isEmpty || resolvedURL == item.string("detail_url", "detailUrl")) {
+                resolvedURL = directDL
+            }
+            let needsMTeamResolve = (resolvedURL.isEmpty || resolvedURL.lowercased().contains("m-team.") && resolvedURL.contains("/detail/"))
+            if needsMTeamResolve,
+               let tid = item.string("tid", "torrent_id", "id"), !tid.isEmpty {
+                let matchedSiteID = item.int("site_id", "siteId")
+                    ?? sites.first(where: {
+                        String($0.id) == trimmedSiteIdentifier
+                            || $0.siteKey.caseInsensitiveCompare(trimmedSiteIdentifier) == .orderedSame
+                            || $0.name.caseInsensitiveCompare(trimmedSiteIdentifier) == .orderedSame
+                    })?.id
+                if let matchedSiteID, matchedSiteID > 0,
+                   let raw = try? await appState.api("\(APIPath.siteMTeamDownload)\(matchedSiteID)/\(urlPathSegment(tid))", timeoutInterval: 15),
+                   let dl = jsonPayloadDictionary(raw)?.string("url"), !dl.isEmpty {
+                    resolvedURL = dl
+                }
+            }
+            var goBody: [String: Any] = [
+                "url": resolvedURL,
+                "urls": resolvedURL.isEmpty ? [] : [resolvedURL],
+                "paused": paused,
+                "skip_checking": skipChecking
+            ]
+            let matchedCategoryPath = availableCategories.first(where: {
+                $0.name.caseInsensitiveCompare(category) == .orderedSame
+            })?.savePath.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let effectivePath = matchedCategoryPath.isEmpty
+                ? defaultSavePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                : matchedCategoryPath
+            if !effectivePath.isEmpty { goBody["save_path"] = effectivePath }
+            if let categoryValue = normalizedResourcePushLabel(category) { goBody["category"] = categoryValue }
+            if !tagValues.isEmpty { goBody["tags"] = tagValues.joined(separator: ",") }
+            if !trimmedCookie.isEmpty { goBody["cookie"] = trimmedCookie }
+            if await appState.perform("\(APIPath.pushTorrent)/\(downloaderID)", method: .post, body: goBody) { dismiss() }
+            return
+        }
+
         var body: [String: Any] = [
-            "urls": url.trimmingCharacters(in: .whitespacesAndNewlines),
+            "urls": resolvedURL,
             "is_paused": paused,
             "is_skip_checking": skipChecking
         ]
         if let tid = item.string("tid", "torrent_id", "id"), !tid.isEmpty { body["tid"] = tid; body["ids"] = tid }
-        let trimmedSiteIdentifier = siteIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
         if effectiveGenerateTorrentURL && !trimmedSiteIdentifier.isEmpty { body["site_id"] = trimmedSiteIdentifier }
         if !trimmedCookie.isEmpty { body["cookie"] = trimmedCookie }
         if let categoryValue = normalizedResourcePushLabel(category) { body["category"] = categoryValue }
-        let tagValues = tags.split(separator: ",").compactMap { normalizedResourcePushLabel(String($0)) }
         if !tagValues.isEmpty { body["tags"] = tagValues }
         if !rename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["rename"] = rename.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let value = Int(uploadLimit), value > 0 { body["upload_limit"] = value }
