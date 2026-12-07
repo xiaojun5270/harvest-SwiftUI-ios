@@ -261,8 +261,8 @@ struct TelegramBotsPanel: View {
             if controller.bots.isEmpty {
                 EmptyState(
                     icon: "paperplane.circle",
-                    title: controller.isConfigured ? (controller.isReady ? "还没有 TG Bot" : controller.phase.label) : "配置 TG 签到服务",
-                    detail: controller.lastError ?? (controller.isReady ? "添加 Bot 后即可提交签到" : "在账号中连接服务并完成 Telegram 授权"),
+                    title: controller.isConfigured ? (controller.isReady ? "还没有 TG Bot" : controller.phase.label) : "正在连接内置 TG 签到",
+                    detail: controller.lastError ?? (controller.isReady ? "添加 Bot 后即可提交签到" : "打开账号设置完成 Telegram 登录授权"),
                     actionTitle: controller.isReady ? "添加 TG Bot" : "账号设置"
                 ) {
                     if controller.isReady { showAdd = true } else { showAccount = true }
@@ -955,9 +955,6 @@ private struct TelegramAccountSheet: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var controller: TelegramSessionController
-    @State private var selectedMode: TelegramConnectionMode = .integrated
-    @State private var address = ""
-    @State private var token = ""
     @State private var phone = ""
     @State private var code = ""
     @State private var password = ""
@@ -967,56 +964,20 @@ private struct TelegramAccountSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("连接模式") {
-                    Picker("签到服务模式", selection: $selectedMode) {
-                        ForEach(TelegramConnectionMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
+                Section {
+                    LabeledContent("服务地址", value: appState.baseURL.isEmpty ? "未登录" : appState.baseURL)
+                    LabeledContent("认证方式", value: "复用主服务登录态（免令牌）")
+                    Button("刷新内置服务连接") {
+                        Task { await perform {
+                            try await controller.reconnectIntegrated(appState: appState)
+                            message = "已连接内置 TG 签到服务"
+                        } }
                     }
-                    .pickerStyle(.segmented)
-                }
-
-                if selectedMode == .integrated {
-                    Section {
-                        LabeledContent("主服务地址", value: appState.baseURL.isEmpty ? "未登录" : appState.baseURL)
-                        LabeledContent("认证方式", value: "复用主服务会话（免独立令牌）")
-                        Button(controller.isIntegratedMode && controller.isConfigured ? "刷新内置服务连接" : "连接内置 TG 签到服务") {
-                            Task { await perform {
-                                try await controller.switchToIntegrated(appState: appState)
-                                address = controller.serverAddress
-                                message = "已连接内置 TG 签到服务"
-                            } }
-                        }
-                        .disabled(!appState.isAuthenticated || appState.baseURL.isEmpty)
-                    } header: {
-                        Text("内置 TG 签到服务")
-                    } footer: {
-                        Text("适配新版 newptools-go，自动复用当前登录会话连接 /api/v1 接口，无需配置额外令牌。")
-                    }
-                } else {
-                    Section {
-                        TextField("http://服务器地址:8787", text: $address)
-                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        SecureField(controller.hasSavedToken ? "访问令牌已保存（留空沿用）" : "访问令牌（免认证服务可留空）", text: $token)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Button("连接并保存") {
-                            Task { await perform {
-                                try await controller.connect(address: address, token: token)
-                                address = controller.serverAddress
-                                token = ""
-                            } }
-                        }
-                        if controller.isConfigured && !controller.isIntegratedMode {
-                            Button("断开服务", role: .destructive) {
-                                controller.disconnect()
-                                token = ""
-                            }
-                        }
-                    } header: {
-                        Text("独立 TG 签到服务")
-                    } footer: {
-                        Text("用于独立部署的 tg-checkin 服务；若远端关闭令牌认证，访问令牌可留空。")
-                    }
+                    .disabled(!appState.isAuthenticated || appState.baseURL.isEmpty)
+                } header: {
+                    Text("PTKit 内置 TG 签到服务")
+                } footer: {
+                    Text("自动复用当前登录会话直连主服务内置 /api/v1 接口，无需配置独立地址与访问令牌。")
                 }
                 if controller.isConfigured {
                     Section("Telegram 授权") {
@@ -1025,17 +986,6 @@ private struct TelegramAccountSheet: View {
                             LabeledContent("账号", value: controller.accountName)
                         }
                         loginFields
-                    }
-                }
-                if controller.isConfigured && controller.hasLegacyBots {
-                    Section("迁移配置") {
-                        Button("导入本机 Bot 配置") {
-                            Task { await perform {
-                                message = try await controller.importLegacyBots()
-                            } }
-                        }
-                        Text("导入命令和定时计划，并跳过服务端已经添加的同名 Bot。")
-                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if busy { ProgressView() }
@@ -1049,10 +999,6 @@ private struct TelegramAccountSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }.disabled(busy)
                 }
-            }
-            .onAppear {
-                selectedMode = controller.connectionMode
-                address = controller.serverAddress
             }
         }
     }

@@ -12,27 +12,24 @@ struct TelegramServerError: LocalizedError {
 
 struct TelegramServerAPI: Equatable, Sendable {
     let baseURL: URL
-    private let token: String
 
-    init(address: String, token: String = "", allowsEmptyToken: Bool = false) throws {
+    init(address: String) throws {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var parts = URLComponents(string: address),
               let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil else {
-            throw TelegramServerError(status: 0, message: "请输入完整的 TG 签到服务地址")
+            throw TelegramServerError(status: 0, message: "当前主服务地址无效，无法连接内置 TG 签到服务")
         }
         let interfaceSuffixes = ["/api-docs", "/docs", "/tg-checkin-legacy", "/tg-checkin"]
         while parts.path.hasSuffix("/") { parts.path.removeLast() }
         if let suffix = interfaceSuffixes.first(where: { parts.path.hasSuffix($0) }) {
             parts.path = String(parts.path.dropLast(suffix.count))
         }
-        let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (!value.isEmpty || allowsEmptyToken), !value.contains(where: \.isWhitespace), let url = parts.url else {
-            throw TelegramServerError(status: 0, message: "请输入有效的服务访问令牌")
+        guard let url = parts.url else {
+            throw TelegramServerError(status: 0, message: "当前主服务地址无效，无法连接内置 TG 签到服务")
         }
         baseURL = url
-        self.token = value
     }
 
     var address: String { baseURL.absoluteString }
@@ -43,7 +40,7 @@ struct TelegramServerAPI: Equatable, Sendable {
         let data = try await raw(path, method: method, query: query, body: body, bearerToken: bearerToken)
         do { return try JSONDecoder().decode(Value.self, from: data) }
         catch {
-            throw TelegramServerError(status: 0, message: "服务返回了无法识别的数据，请检查 TG 签到服务版本")
+            throw TelegramServerError(status: 0, message: "服务返回了无法识别的数据，请检查 PTKit 服务端版本")
         }
     }
 
@@ -58,7 +55,7 @@ struct TelegramServerAPI: Equatable, Sendable {
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 35)
         request.httpMethod = method
-        let effectiveToken = (bearerToken ?? token).trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveToken = (bearerToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !effectiveToken.isEmpty {
             request.setValue("Bearer \(effectiveToken)", forHTTPHeaderField: "Authorization")
         }

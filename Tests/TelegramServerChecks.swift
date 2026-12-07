@@ -3,18 +3,18 @@ import Foundation
 @main
 struct TelegramServerChecks {
     static func main() throws {
-        let api = try TelegramServerAPI(address: "http://192.168.9.107:8787/docs/", token: "sample-token")
-        precondition(api.address == "http://192.168.9.107:8787")
-        let routedAPI = try TelegramServerAPI(address: "https://example.test/tg/api-docs", token: "sample-token")
-        precondition(routedAPI.address == "https://example.test/tg")
-        let integratedAPI = try TelegramServerAPI(address: "http://192.168.9.107:5174/tg-checkin/", token: "", allowsEmptyToken: true)
-        precondition(integratedAPI.address == "http://192.168.9.107:5174")
-        precondition((try? TelegramServerAPI(address: "http://192.168.9.107:5174", token: "")) == nil)
-        precondition((try? TelegramServerAPI(address: "https://someone@example.test", token: "sample-token")) == nil)
+        let api = try TelegramServerAPI(address: "http://192.168.1.100:5173/docs/")
+        precondition(api.address == "http://192.168.1.100:5173")
+        let routedAPI = try TelegramServerAPI(address: "https://example.test/ptkit/api-docs")
+        precondition(routedAPI.address == "https://example.test/ptkit")
+        let integratedAPI = try TelegramServerAPI(address: "http://192.168.1.100:5173/tg-checkin/")
+        precondition(integratedAPI.address == "http://192.168.1.100:5173")
+        precondition((try? TelegramServerAPI(address: "https://someone@example.test")) == nil)
+        precondition((try? TelegramServerAPI(address: "not-a-url")) == nil)
 
         let discoveryJSON = """
         [{"peer_id":5500000001,"name":"示例","username":"example_bot","avatar_id":9223372036854775801},
-         {"peer_id":2,"name":"旧接口","username":"legacy_bot"}]
+         {"peer_id":2,"name":"无头像","username":"plain_bot"}]
         """
         let discovered = try JSONDecoder().decode([TelegramDiscoveredBot].self, from: Data(discoveryJSON.utf8))
         precondition(discovered[0].avatarPath == "telegram/bots/5500000001/avatar/9223372036854775801")
@@ -45,6 +45,6 @@ struct TelegramServerChecks {
         """
         let finished = try JSONDecoder().decode(TelegramServerJob.self, from: Data(finishedJSON.utf8))
         precondition(!finished.isActive && finished.result.replies?.first?.response == "签到成功")
-        print("TG 签到服务地址、星期转换和任务结构检查通过")
+        print("PTKit 内置 TG 签到地址、星期转换和任务结构检查通过")
     }
 }

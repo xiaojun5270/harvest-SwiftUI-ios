@@ -2344,6 +2344,7 @@ final class AppState: ObservableObject {
             let message = payload?.string("message") ?? ""
             let detectedNewPTools = edition == "self-hosted-open"
                 || message.localizedCaseInsensitiveContains("Go 引擎")
+                || message.localizedCaseInsensitiveContains("ptkit")
                 || message.localizedCaseInsensitiveContains("newptools")
             updateBackendEdition(detectedNewPTools, for: expectedBaseURL)
             canOpenAdminUsers = username == "ngfchl@126.com"

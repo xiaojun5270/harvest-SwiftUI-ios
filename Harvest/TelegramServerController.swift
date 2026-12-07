@@ -2,29 +2,13 @@ import Combine
 import Foundation
 import UIKit
 
-enum TelegramConnectionMode: String, CaseIterable, Equatable, Identifiable {
-    case integrated
-    case standalone
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .integrated:
-            return "内置服务"
-        case .standalone:
-            return "独立服务"
-        }
-    }
-}
-
 enum TelegramAuthorizationPhase: Equatable {
     case disconnected, checking, needsPhone, needsCode, needsPassword, ready
 
     var label: String {
         switch self {
-        case .disconnected: return "配置签到服务"
-        case .checking: return "正在连接服务"
+        case .disconnected: return "等待主服务连接"
+        case .checking: return "正在连接内置服务"
         case .needsPhone: return "等待 Telegram 登录"
         case .needsCode: return "等待验证码"
         case .needsPassword: return "等待两步验证"
@@ -36,11 +20,10 @@ enum TelegramAuthorizationPhase: Equatable {
 @MainActor
 final class TelegramSessionController: ObservableObject {
     static let shared = TelegramSessionController()
-    private static let modeKey = "telegram.checkinConnectionMode"
-    private static let addressKey = "telegram.checkinServerAddress"
-    private static let tokenKey = "telegram.checkinServerToken"
+    private static let legacyModeKey = "telegram.checkinConnectionMode"
+    private static let legacyAddressKey = "telegram.checkinServerAddress"
+    private static let legacyTokenKey = "telegram.checkinServerToken"
 
-    @Published private(set) var connectionMode: TelegramConnectionMode = .integrated
     @Published private(set) var serverAddress = ""
     @Published private(set) var phase: TelegramAuthorizationPhase = .disconnected
     @Published private(set) var accountName = ""
@@ -66,8 +49,6 @@ final class TelegramSessionController: ObservableObject {
 
     var isReady: Bool { phase == .ready }
     var isConfigured: Bool { api != nil }
-    var isIntegratedMode: Bool { connectionMode == .integrated }
-    var hasSavedToken: Bool { KeychainStore.get(Self.tokenKey) != nil }
 
     private struct Account: Decodable {
         let username: String?
@@ -107,38 +88,15 @@ final class TelegramSessionController: ObservableObject {
         let skipped: Int
     }
 
-    private struct LegacySnapshot: Decodable, Sendable {
-        let bots: [TelegramCheckinBot]
-    }
-
-    private var legacyURL: URL {
-        URL.applicationSupportDirectory
-            .appendingPathComponent("Harvest/Telegram/checkin-bots.json")
-    }
-
-    var hasLegacyBots: Bool { FileManager.default.fileExists(atPath: legacyURL.path) }
-
     private init() {
-        let savedAddress = UserDefaults.standard.string(forKey: Self.addressKey) ?? ""
-        let savedToken = KeychainStore.get(Self.tokenKey)
-        let storedMode = UserDefaults.standard.string(forKey: Self.modeKey).flatMap(TelegramConnectionMode.init(rawValue:))
-        if let storedMode {
-            connectionMode = storedMode
-        } else if !savedAddress.isEmpty, savedToken != nil {
-            connectionMode = .standalone
-        } else {
-            connectionMode = .integrated
-        }
-        if connectionMode == .standalone, !savedAddress.isEmpty {
-            serverAddress = savedAddress
-            api = try? TelegramServerAPI(address: savedAddress, token: savedToken ?? "", allowsEmptyToken: true)
-            if api != nil { phase = .checking }
-        }
+        // 清理早期独立 tg-checkin 模式的遗留配置，统一使用主服务内置 TG 签到。
+        UserDefaults.standard.removeObject(forKey: Self.legacyModeKey)
+        UserDefaults.standard.removeObject(forKey: Self.legacyAddressKey)
+        KeychainStore.delete(Self.legacyTokenKey)
     }
 
     func bindHarvestSession(_ appState: AppState) async {
         boundAppState = appState
-        guard connectionMode == .integrated else { return }
         let targetURL = appState.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard appState.isAuthenticated, !targetURL.isEmpty else {
             if api != nil || !serverAddress.isEmpty || !bots.isEmpty {
@@ -155,7 +113,7 @@ final class TelegramSessionController: ObservableObject {
         clearState()
         boundSessionID = appState.sessionID
         boundBaseURL = targetURL
-        if let integratedAPI = try? TelegramServerAPI(address: targetURL, token: "", allowsEmptyToken: true) {
+        if let integratedAPI = try? TelegramServerAPI(address: targetURL) {
             api = integratedAPI
             serverAddress = integratedAPI.address
             phase = .checking
@@ -172,26 +130,23 @@ final class TelegramSessionController: ObservableObject {
         boundAppState = nil
         boundSessionID = nil
         boundBaseURL = ""
-        guard connectionMode == .integrated else { return }
         clearState()
         api = nil
         serverAddress = ""
     }
 
-    func switchToIntegrated(appState: AppState) async throws {
+    func reconnectIntegrated(appState: AppState) async throws {
         boundAppState = appState
         let targetURL = appState.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard appState.isAuthenticated, !targetURL.isEmpty else {
-            throw TelegramServerError(status: 0, message: "请先登录 Harvest 主服务")
+            throw TelegramServerError(status: 0, message: "请先登录主服务账号")
         }
-        let candidate = try TelegramServerAPI(address: targetURL, token: "", allowsEmptyToken: true)
+        let candidate = try TelegramServerAPI(address: targetURL)
         let liveToken = (try? await appState.realtimeAccessToken()) ?? (appState.accessToken.isEmpty ? nil : appState.accessToken)
         let knownConfiguration = configurationID
         let rows: [TelegramServerBot] = try await candidate.request("bots", bearerToken: liveToken)
         try checkConfiguration(knownConfiguration)
         clearState()
-        connectionMode = .integrated
-        UserDefaults.standard.set(TelegramConnectionMode.integrated.rawValue, forKey: Self.modeKey)
         api = candidate
         serverAddress = candidate.address
         boundSessionID = appState.sessionID
@@ -200,57 +155,6 @@ final class TelegramSessionController: ObservableObject {
         applyJobs()
         phase = .checking
         await refresh(reloadBots: false)
-    }
-
-    func connect(address: String, token: String) async throws {
-        let currentAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedToken = KeychainStore.get(Self.tokenKey) ?? ""
-        let resolvedToken: String
-        if !trimmedToken.isEmpty {
-            resolvedToken = trimmedToken
-        } else if connectionMode == .standalone, currentAddress == serverAddress, !savedToken.isEmpty {
-            resolvedToken = savedToken
-        } else {
-            resolvedToken = ""
-        }
-        let candidate = try TelegramServerAPI(
-            address: currentAddress,
-            token: resolvedToken,
-            allowsEmptyToken: true
-        )
-        let knownConfiguration = configurationID
-        let rows: [TelegramServerBot] = try await candidate.request("bots")
-        try checkConfiguration(knownConfiguration)
-        if candidate != api || connectionMode != .standalone {
-            clearState()
-        }
-        connectionMode = .standalone
-        UserDefaults.standard.set(TelegramConnectionMode.standalone.rawValue, forKey: Self.modeKey)
-        api = candidate
-        serverAddress = candidate.address
-        UserDefaults.standard.set(serverAddress, forKey: Self.addressKey)
-        if !trimmedToken.isEmpty {
-            KeychainStore.set(trimmedToken, for: Self.tokenKey)
-        } else if resolvedToken.isEmpty {
-            KeychainStore.delete(Self.tokenKey)
-        }
-        bots = rows.compactMap(Self.bot)
-        applyJobs()
-        if phase == .disconnected { phase = .checking }
-        await refresh(reloadBots: false)
-    }
-
-    func disconnect() {
-        clearState()
-        api = nil
-        serverAddress = ""
-        if connectionMode == .standalone {
-            UserDefaults.standard.removeObject(forKey: Self.addressKey)
-            KeychainStore.delete(Self.tokenKey)
-        }
-        boundSessionID = nil
-        boundBaseURL = ""
     }
 
     private func clearState() {
@@ -273,13 +177,12 @@ final class TelegramSessionController: ObservableObject {
 
     private func connectedAPI() throws -> TelegramServerAPI {
         guard let api else {
-            throw TelegramServerError(status: 0, message: "请先配置 TG 签到服务")
+            throw TelegramServerError(status: 0, message: "请先登录主服务账号以连接内置 TG 签到")
         }
         return api
     }
 
     private func resolvedBearerToken() async -> String? {
-        guard connectionMode == .integrated else { return nil }
         guard let appState = boundAppState, appState.isAuthenticated else { return nil }
         if let token = try? await appState.realtimeAccessToken(), !token.isEmpty {
             return token
@@ -297,7 +200,7 @@ final class TelegramSessionController: ObservableObject {
         let token = await resolvedBearerToken()
         do {
             return try await client.request(path, method: method, query: query, body: body, bearerToken: token)
-        } catch let error as TelegramServerError where error.status == 401 && connectionMode == .integrated {
+        } catch let error as TelegramServerError where error.status == 401 {
             if let refreshed = await resolvedBearerToken(), refreshed != token {
                 return try await client.request(path, method: method, query: query, body: body, bearerToken: refreshed)
             }
@@ -316,7 +219,7 @@ final class TelegramSessionController: ObservableObject {
         let token = await resolvedBearerToken()
         do {
             return try await client.raw(path, method: method, query: query, body: body, accepts: accepts, bearerToken: token)
-        } catch let error as TelegramServerError where error.status == 401 && connectionMode == .integrated {
+        } catch let error as TelegramServerError where error.status == 401 {
             if let refreshed = await resolvedBearerToken(), refreshed != token {
                 return try await client.raw(path, method: method, query: query, body: body, accepts: accepts, bearerToken: refreshed)
             }
@@ -454,18 +357,6 @@ final class TelegramSessionController: ObservableObject {
             bot.username = item.username
             return Self.payload(bot)
         }
-        return try await importBots(entries)
-    }
-
-    func importLegacyBots() async throws -> String {
-        let url = legacyURL
-        let id = configurationID
-        let legacy = try await Task.detached(priority: .utility) {
-            try JSONDecoder().decode(LegacySnapshot.self, from: Data(contentsOf: url))
-        }.value
-        try checkConfiguration(id)
-        let entries = legacy.bots.map(Self.payload)
-        guard !entries.isEmpty else { return "没有可导入的本机 Bot" }
         return try await importBots(entries)
     }
 
