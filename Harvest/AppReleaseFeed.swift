@@ -6,24 +6,26 @@ import FoundationNetworking
 struct AppReleaseVersion: Comparable, Sendable {
     let version: String
     let build: Int
+    let buildLabel: String
     private let components: [Int]
 
-    init?(version: String, build: Int) {
+    init?(version: String, build: Int, buildLabel: String? = nil) {
         let parts = version.split(separator: ".", omittingEmptySubsequences: false)
         let components = parts.compactMap(Self.decimal)
         guard parts.count == 3, components.count == 3, build > 0 else { return nil }
         self.version = version
         self.build = build
+        self.buildLabel = buildLabel ?? String(build)
         self.components = components
     }
 
     init?(_ label: String) {
         let parts = label.split(separator: "+", omittingEmptySubsequences: false)
         guard parts.count == 2, let build = Self.decimal(parts[1]) else { return nil }
-        self.init(version: String(parts[0]), build: build)
+        self.init(version: String(parts[0]), build: build, buildLabel: String(parts[1]))
     }
 
-    var label: String { "\(version)+\(build)" }
+    var label: String { "\(version)+\(buildLabel)" }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.components == rhs.components && lhs.build == rhs.build
@@ -84,9 +86,10 @@ struct AppRelease: Identifiable, Sendable {
         let body = release.body ?? ""
         let lines = body.split(whereSeparator: \.isNewline)
         let buildMarker = "<!-- harvest-ios-build: "
-        let build = lines.first { $0.hasPrefix(buildMarker) && $0.hasSuffix(" -->") }
-            .flatMap { Int($0.dropFirst(buildMarker.count).dropLast(4)) }
-        let parsed = AppReleaseVersion(tagLabel) ?? build.flatMap { AppReleaseVersion(version: tagLabel, build: $0) }
+        let buildRaw = lines.first { $0.hasPrefix(buildMarker) && $0.hasSuffix(" -->") }
+            .map { String($0.dropFirst(buildMarker.count).dropLast(4)).trimmingCharacters(in: .whitespacesAndNewlines) }
+        let build = buildRaw.flatMap { Int($0) }
+        let parsed = AppReleaseVersion(tagLabel) ?? build.flatMap { AppReleaseVersion(version: tagLabel, build: $0, buildLabel: buildRaw) }
         guard let version = parsed, build.map({ $0 == version.build }) ?? true,
               let package = Self.asset(Self.packageName, in: release),
               Self.asset(Self.packageName + ".sha256", in: release) != nil,

@@ -3530,7 +3530,9 @@ private struct ServerUpdateLogInfo {
     var behindCount: Int?
     var branch: String?
     var localVersion: String?
+    var localCommit: String?
     var remoteVersion: String?
+    var latestTag: String?
     var message: String?
     var rawText: String?
     var localLog: ServerUpdateCommit?
@@ -3543,7 +3545,9 @@ private struct ServerUpdateLogInfo {
         behindCount = nil
         branch = nil
         localVersion = nil
+        localCommit = nil
         remoteVersion = nil
+        latestTag = nil
         message = nil
         rawText = nil
         localLog = nil
@@ -3595,15 +3599,37 @@ private struct ServerUpdateLogInfo {
             json,
             keys: ["local", "local_version", "localVersion", "current", "current_version"]
         ) ?? localLog?.hash
+        localCommit = serverUpdateFirstString(
+            json,
+            keys: ["local_commit", "localCommit", "git_commit", "gitCommit"]
+        ) ?? localLog?.hash
         remoteVersion = serverUpdateFirstString(
             json,
             keys: ["remote", "remote_version", "remoteVersion", "latest", "latest_version"]
         )
+        latestTag = serverUpdateFirstString(
+            json,
+            keys: ["latest_tag", "latestTag"]
+        )
     }
 
     var currentCommitIndex: Int? {
-        guard let version = effectiveLocalVersion else { return nil }
-        return commits.firstIndex { $0.hash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == version.lowercased() }
+        let candidates = [
+            localCommit,
+            localLog?.hash,
+            effectiveLocalVersion
+        ]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        guard !candidates.isEmpty else { return nil }
+        return commits.firstIndex { item in
+            guard let hash = item.hash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !hash.isEmpty else {
+                return false
+            }
+            return candidates.contains { cand in
+                hash == cand || cand.hasPrefix(hash) || hash.hasPrefix(cand) || cand.hasSuffix("+" + hash) || cand.hasSuffix("-" + hash)
+            }
+        }
     }
 
     var pendingUpdateCount: Int {

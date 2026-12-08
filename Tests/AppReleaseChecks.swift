@@ -37,6 +37,10 @@ struct AppReleaseChecks {
         precondition(rejected.allSatisfy { AppRelease($0) == nil })
         let tagged = try fixture(hash: hash, tag: "v2026.1205.01+305")
         precondition(AppRelease(tagged)?.version == rebuilt)
+        let padded = AppReleaseVersion("2026.1208.01+001")!
+        precondition(padded > rebuilt && padded.build == 1 && padded.label == "2026.1208.01+001")
+        let paddedRelease = try fixture(hash: hash, tag: "v2026.1208.01+001", build: "001")
+        precondition(AppRelease(paddedRelease)?.version == padded)
         print("App update version, service metadata, and checksum checks passed")
     }
 
@@ -45,13 +49,14 @@ struct AppReleaseChecks {
         repository: String = AppRelease.repository,
         prerelease: Bool = false,
         files: [String] = [AppRelease.packageName, AppRelease.packageName + ".sha256", "update.json"],
-        tag: String = "v2026.1205.01"
+        tag: String = "v2026.1205.01",
+        build: String = "305"
     ) throws -> AppRelease.GitHubRelease {
         let tagPath = tag.replacingOccurrences(of: "+", with: "%2B")
         let value: [String: Any] = [
             "tag_name": tag, "draft": false, "prerelease": prerelease,
             "published_at": "2026-12-06T08:00:00Z",
-            "body": "<!-- harvest-ios-build: 305 -->\n\n- 更新说明",
+            "body": "<!-- harvest-ios-build: \(build) -->\n\n- 更新说明",
             "assets": files.map { file in
                 ["name": file, "browser_download_url": "https://github.com/\(repository)/releases/download/\(tagPath)/\(file)",
                  "digest": "sha256:" + hash]

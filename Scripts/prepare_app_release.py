@@ -17,9 +17,10 @@ def prepare_release(tag: str, output: Path, changelog: Path) -> None:
     build = info["CFBundleVersion"]
     if info["CFBundleIdentifier"] != "com.ptools.harvest":
         raise ValueError("IPA 的 Bundle ID 与 Harvest iOS 不一致")
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[1-9][0-9]*", build):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9]+", build) or int(build) <= 0:
         raise ValueError("IPA 内的版本号或构建号格式无效")
-    if tag not in (f"v{version}", f"v{version}+{build}"):
+    build_int = int(build)
+    if tag not in (f"v{version}", f"v{version}+{build}", f"v{version}+{build_int}"):
         raise ValueError(f"标签 {tag} 与 IPA 的版本 {version}+{build} 不一致")
 
     checksum = (output / f"{package.name}.sha256").read_text(encoding="utf-8").split()[0].lower()
@@ -28,15 +29,15 @@ def prepare_release(tag: str, output: Path, changelog: Path) -> None:
             raise ValueError("IPA 的 SHA-256 与校验文件不一致")
 
     notes = []
-    heading = f"## {version} ({build})"
+    headings = (f"## {version} ({build})", f"## {version} ({build_int})")
     for section in re.split(r"(?m)(?=^## )", changelog.read_text(encoding="utf-8")):
         title, _, content = section.partition("\n")
-        if title == heading or title.startswith(heading + " · "):
+        if any(title == h or title.startswith(h + " · ") for h in headings):
             notes.extend(line for line in content.splitlines() if line.lstrip().startswith("- "))
     notes = list(dict.fromkeys(notes))
     body = "\n".join([f"<!-- harvest-ios-build: {build} -->", "", *notes])
     (output / "release-notes.md").write_text(body + "\n", encoding="utf-8")
-    manifest = {"version": version, "build": int(build), "file": package.name, "sha256": checksum}
+    manifest = {"version": version, "build": build_int, "file": package.name, "sha256": checksum}
     (output / "update.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
