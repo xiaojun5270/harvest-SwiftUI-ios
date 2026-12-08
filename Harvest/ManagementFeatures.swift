@@ -41,13 +41,15 @@ struct NoticeItem: Identifiable, Hashable {
 }
 
 private enum NoticeKind {
-    case site, telegram, task, general
+    case site, telegram, task, security, general
 
     init(_ item: NoticeItem) {
         let category = item.category.lowercased()
         let title = item.title.lowercased()
-        if category.contains("telegram") || title.contains("tg bot") || title.contains("telegram") {
+        if category.contains("telegram") || title.contains("tg 签到") || title.contains("tg bot") || title.contains("telegram") {
             self = .telegram
+        } else if title.contains("登录上线") || title.contains("安全告警") || title.contains("登录锁定") || category.contains("security") {
+            self = .security
         } else if category.contains("task") || category.contains("任务")
                     || title.contains("执行结果") || title.contains("任务") || title.contains("今日数据") {
             self = .task
@@ -60,28 +62,31 @@ private enum NoticeKind {
 
     var label: String {
         switch self {
-        case .site: "站点通知"
-        case .telegram: "TG 签到"
-        case .task: "任务动态"
-        case .general: "通知"
+        case .site: return "站点通知"
+        case .telegram: return "TG 签到"
+        case .task: return "任务动态"
+        case .security: return "安全与登录"
+        case .general: return "通知"
         }
     }
 
     var symbol: String {
         switch self {
-        case .site: "envelope.fill"
-        case .telegram: "paperplane.fill"
-        case .task: "list.bullet.clipboard.fill"
-        case .general: "bell.fill"
+        case .site: return "envelope.fill"
+        case .telegram: return "paperplane.fill"
+        case .task: return "list.bullet.clipboard.fill"
+        case .security: return "shield.lefthalf.filled"
+        case .general: return "bell.fill"
         }
     }
 
     var color: Color {
         switch self {
-        case .site: HarvestTheme.teal
-        case .telegram: HarvestTheme.blue
-        case .task: HarvestTheme.purple
-        case .general: HarvestTheme.indigo
+        case .site: return HarvestTheme.teal
+        case .telegram: return HarvestTheme.blue
+        case .task: return HarvestTheme.purple
+        case .security: return HarvestTheme.orange
+        case .general: return HarvestTheme.indigo
         }
     }
 }
@@ -364,8 +369,12 @@ struct NoticeDetailSheet: View {
 
                     if let report = noticeDailyDataReport(notice.content) {
                         NoticeDailyDataReportView(report: report)
+                    } else if let report = noticeTelegramDigestReport(notice.content, title: notice.title) {
+                        NoticeTelegramDigestReportView(report: report)
                     } else if let report = noticeTaskReport(notice.content) {
                         NoticeTaskReportView(report: report)
+                    } else if let rows = noticeKeyValueRows(notice.content) {
+                        NoticeKeyValueCardView(rows: rows, tint: NoticeKind(notice).color)
                     } else {
                         noticeContent
                     }
@@ -476,13 +485,256 @@ struct NoticeDetailSheet: View {
 
     private var noticeContent: some View {
         let content = formattedNoticeContent(notice.content)
-        return Text(markdownAttributedString(content.isEmpty ? "暂无正文" : content))
-            .font(.body)
-            .lineSpacing(5)
+        return Text(markdownAttributedString(content.isEmpty ? "暂无正文" : content, inlineOnly: true))
+            .font(.subheadline)
+            .lineSpacing(6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
             .padding(14)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private enum NoticeTelegramEntryState {
+    case success, warning, failure
+
+    var icon: String {
+        switch self {
+        case .success: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .failure: return "xmark.circle.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .success: return HarvestTheme.green
+        case .warning: return HarvestTheme.orange
+        case .failure: return HarvestTheme.coral
+        }
+    }
+
+    var badgeText: String {
+        switch self {
+        case .success: return "成功"
+        case .warning: return "待确认"
+        case .failure: return "失败"
+        }
+    }
+}
+
+private struct NoticeTelegramBotEntry: Identifiable {
+    let index: Int
+    let state: NoticeTelegramEntryState
+    let botName: String
+    let detail: String
+    var id: String { "\(index)|\(botName)" }
+}
+
+private struct NoticeTelegramDigestReport {
+    let dateText: String
+    let totalCount: Int
+    let successCount: Int
+    let warningCount: Int
+    let failureCount: Int
+    let issues: [NoticeTelegramBotEntry]
+    let successes: [NoticeTelegramBotEntry]
+}
+
+private struct NoticeKeyValueRow: Identifiable {
+    let label: String
+    let value: String
+    var id: String { "\(label)|\(value)" }
+}
+
+private struct NoticeTelegramDigestReportView: View {
+    let report: NoticeTelegramDigestReport
+    @State private var showsSuccessfulBots = true
+    private let columns = [GridItem(.flexible()), GridItem(.flexible())]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: columns, spacing: 8) {
+                NoticeSummaryMetricTile(
+                    title: "Bot 总数",
+                    value: "\(report.totalCount)",
+                    icon: "paperplane.fill",
+                    color: HarvestTheme.blue
+                )
+                NoticeSummaryMetricTile(
+                    title: "成功",
+                    value: "\(report.successCount)",
+                    icon: "checkmark.circle.fill",
+                    color: HarvestTheme.green
+                )
+                NoticeSummaryMetricTile(
+                    title: "待确认",
+                    value: "\(report.warningCount)",
+                    icon: "exclamationmark.triangle.fill",
+                    color: HarvestTheme.orange
+                )
+                NoticeSummaryMetricTile(
+                    title: "失败",
+                    value: "\(report.failureCount)",
+                    icon: "xmark.circle.fill",
+                    color: HarvestTheme.coral
+                )
+            }
+
+            if !report.issues.isEmpty {
+                NoticeTelegramBotGroup(
+                    title: "异常与待确认",
+                    entries: report.issues,
+                    icon: "exclamationmark.triangle.fill",
+                    color: report.failureCount > 0 ? HarvestTheme.coral : HarvestTheme.orange,
+                    collapsible: false,
+                    expanded: .constant(true)
+                )
+            }
+
+            if !report.successes.isEmpty {
+                NoticeTelegramBotGroup(
+                    title: "签到成功",
+                    entries: report.successes,
+                    icon: "checkmark.circle.fill",
+                    color: HarvestTheme.green,
+                    collapsible: report.successes.count > 6,
+                    expanded: $showsSuccessfulBots
+                )
+            }
+        }
+    }
+}
+
+private struct NoticeTelegramBotGroup: View {
+    let title: String
+    let entries: [NoticeTelegramBotEntry]
+    let icon: String
+    let color: Color
+    let collapsible: Bool
+    @Binding var expanded: Bool
+
+    private var visibleEntries: [NoticeTelegramBotEntry] {
+        if !collapsible || expanded { return entries }
+        return Array(entries.prefix(6))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: icon)
+                Text(title)
+                Spacer()
+                Text("\(entries.count)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(color.opacity(0.12), in: Capsule())
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(color)
+
+            ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { idx, entry in
+                if idx == 0 { Divider().padding(.top, 9) }
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: entry.state.icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(entry.state.color)
+                        .frame(width: 22, height: 22)
+                        .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(entry.botName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(entry.state.badgeText)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(entry.state.color)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(entry.state.color.opacity(0.12), in: Capsule())
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if !entry.detail.isEmpty {
+                            Text(entry.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                }
+                .padding(.vertical, 9)
+
+                if idx < visibleEntries.count - 1 {
+                    Divider().padding(.leading, 32)
+                }
+            }
+
+            if collapsible {
+                Divider()
+                Button {
+                    withAnimation(.snappy) { expanded.toggle() }
+                } label: {
+                    HStack {
+                        Text(expanded ? "收起明细" : "展开全部 \(entries.count) 个 Bot")
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.top, 10)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(color)
+            }
+        }
+        .padding(13)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(color.opacity(0.14), lineWidth: 0.8)
+        }
+    }
+}
+
+private struct NoticeKeyValueCardView: View {
+    let rows: [NoticeKeyValueRow]
+    let tint: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(row.label)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    Text(row.value)
+                        .font(.subheadline.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.trailing)
+                        .textSelection(.enabled)
+                }
+                .padding(.vertical, 10)
+
+                if idx < rows.count - 1 {
+                    Divider()
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(tint.opacity(0.12), lineWidth: 0.8)
+        }
     }
 }
 
@@ -959,23 +1211,134 @@ private func noticeReplacingMatches(_ pattern: String, in text: String, template
     )
 }
 
+private func noticeTelegramDigestReport(_ rawContent: String, title: String) -> NoticeTelegramDigestReport? {
+    let content = rawContent.replacingOccurrences(of: "\r\n", with: "\n")
+    let lines = content.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var issues: [NoticeTelegramBotEntry] = []
+    var successes: [NoticeTelegramBotEntry] = []
+    var entryIndex = 0
+    var dateText = ""
+    var headerTotal: Int?
+    var headerSuccess: Int?
+    var headerWarn: Int?
+    var headerFail: Int?
+
+    for line in lines {
+        guard !line.isEmpty else { continue }
+        if line.hasPrefix("📅") {
+            let capturedDate = noticeReportCapture("(\\d{4}-\\d{2}-\\d{2})", in: line)
+            if !capturedDate.isEmpty { dateText = capturedDate }
+            if let total = Int(noticeReportCapture("共\\s*(\\d+)\\s*个", in: line)) { headerTotal = total }
+            continue
+        }
+        if line.contains("成功") && (line.contains("待确认") || line.contains("失败")) && !line.contains("：") && !line.contains(":") {
+            if let s = Int(noticeReportCapture("成功\\s*(\\d+)", in: line)) { headerSuccess = s }
+            if let w = Int(noticeReportCapture("待确认\\s*(\\d+)", in: line)) { headerWarn = w }
+            if let f = Int(noticeReportCapture("失败\\s*(\\d+)", in: line)) { headerFail = f }
+            continue
+        }
+        let trimmedRule = line.trimmingCharacters(in: CharacterSet(charactersIn: "─—-=· "))
+        if trimmedRule.isEmpty { continue }
+
+        let state: NoticeTelegramEntryState
+        let body: String
+        if line.hasPrefix("✅") {
+            state = .success
+            body = String(line.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if line.hasPrefix("❌") {
+            state = .failure
+            body = String(line.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if line.hasPrefix("⚠️") {
+            state = .warning
+            body = String(line.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if line.hasPrefix("⚠") {
+            state = .warning
+            body = String(line.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            continue
+        }
+
+        // Skip summary counters if they somehow slipped through
+        if body.hasPrefix("成功 ") && body.contains("失败 ") { continue }
+
+        let botName: String
+        let detail: String
+        if let sep = body.range(of: "：") ?? body.range(of: ":") {
+            botName = String(body[..<sep.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            detail = String(body[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            botName = body
+            detail = ""
+        }
+        guard !botName.isEmpty else { continue }
+
+        entryIndex += 1
+        let item = NoticeTelegramBotEntry(index: entryIndex, state: state, botName: botName, detail: detail)
+        if state == .success {
+            successes.append(item)
+        } else {
+            issues.append(item)
+        }
+    }
+
+    let isTelegramTitle = title.contains("TG 签到") || title.lowercased().contains("telegram")
+    guard !issues.isEmpty || !successes.isEmpty || (isTelegramTitle && headerTotal != nil) else {
+        return nil
+    }
+    let parsedCount = issues.count + successes.count
+    let warnParsed = issues.filter { $0.state == .warning }.count
+    let failParsed = issues.filter { $0.state == .failure }.count
+
+    return NoticeTelegramDigestReport(
+        dateText: dateText,
+        totalCount: headerTotal ?? parsedCount,
+        successCount: headerSuccess ?? successes.count,
+        warningCount: headerWarn ?? warnParsed,
+        failureCount: headerFail ?? failParsed,
+        issues: issues,
+        successes: successes
+    )
+}
+
+private func noticeKeyValueRows(_ rawContent: String) -> [NoticeKeyValueRow]? {
+    let lines = rawContent
+        .replacingOccurrences(of: "\r\n", with: "\n")
+        .components(separatedBy: .newlines)
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+
+    guard lines.count >= 2 && lines.count <= 10 else { return nil }
+    var rows: [NoticeKeyValueRow] = []
+    for line in lines {
+        if line.hasPrefix("#") || line.hasPrefix(">") || line.hasPrefix("- ") || line.hasPrefix("📅") {
+            return nil
+        }
+        guard let sep = line.range(of: "：") ?? line.range(of: ":") else {
+            return nil
+        }
+        let key = String(line[..<sep.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let val = String(line[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, key.count <= 12, !val.isEmpty else {
+            return nil
+        }
+        rows.append(NoticeKeyValueRow(label: key, value: val))
+    }
+    return rows.count >= 2 ? rows : nil
+}
+
 private func formattedNoticeContent(_ rawContent: String) -> String {
-    let content = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+    let content = rawContent.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     guard !content.isEmpty else { return "暂无内容" }
     var formatted = ["🥀", "🌹", "🌷", "🌸", "🌺", "💐"].reduce(content) {
-        $0.replacingOccurrences(of: $1, with: "\n\n")
+        $0.replacingOccurrences(of: $1, with: "\n")
     }
     formatted = noticeReplacingMatches(
         "(失败站点|成功站点|数据列表)",
         in: formatted,
         template: "\n\n$1\n"
     )
-    formatted = noticeReplacingMatches(
-        "([。！？])\\s*",
-        in: formatted,
-        template: "$1\n\n"
-    )
-    return noticeReplacingMatches("\\n{3,}", in: formatted, template: "\n\n")
+    return noticeReplacingMatches("\n{3,}", in: formatted, template: "\n\n")
         .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
@@ -1052,6 +1415,15 @@ private struct NoticeKindIcon: View {
 
 private func noticePreviewText(_ content: String, title: String) -> String {
     let normalized = content.replacingOccurrences(of: "\r\n", with: "\n")
+    if let tgReport = noticeTelegramDigestReport(normalized, title: title) {
+        var parts = ["共 \(tgReport.totalCount) 个 Bot", "成功 \(tgReport.successCount)"]
+        if tgReport.warningCount > 0 { parts.append("待确认 \(tgReport.warningCount)") }
+        if tgReport.failureCount > 0 { parts.append("失败 \(tgReport.failureCount)") }
+        return parts.joined(separator: " · ")
+    }
+    if let kvRows = noticeKeyValueRows(normalized) {
+        return kvRows.prefix(3).map { "\($0.label) \($0.value)" }.joined(separator: " · ")
+    }
     if normalized.contains("失败站点") || normalized.contains("成功站点") {
         let values = [
             noticeReportCapture("站点数\\s*[:：]\\s*(\\d+)", in: normalized),
