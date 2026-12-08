@@ -3891,6 +3891,7 @@ private let backendOptionDefinitions: [BackendOptionDefinition] = [
         .toggle("announcement", "公告详情", defaultValue: true),
         .toggle("message", "短消息详情", defaultValue: true),
         .toggle("sign_in_success", "签到成功消息", defaultValue: true),
+        .toggle("login_notice", "登录上线提醒", defaultValue: true),
         .toggle("cookie_sync", "CookieCloud 同步", defaultValue: true)
     ]),
     .init(name: "notice_content_item", title: "站点详情", icon: "list.bullet.rectangle", fields: [
